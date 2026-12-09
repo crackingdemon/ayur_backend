@@ -1,73 +1,62 @@
-import { prisma } from '../lib/prisma';
-import { startOfDay, endOfDay } from 'date-fns';
+import type { Prisma } from '@prisma/client';
+import type { RequestContext } from '../auth/context';
+import { facilityScope, hasPermission } from '../auth/context';
+import { paiseToRupees, toPaise } from '../lib/money';
+import { zonedDayRange } from '../lib/time';
+import { LOW_STOCK_THRESHOLD } from './inventory.service';
 
-class DashboardService {
-  async getDashboardStats(organizationId: string) {
-    const today = new Date();
-    const start = startOfDay(today);
-    const end = endOfDay(today);
+/**
+ * "Today" is the clinic's calendar day in its own timezone (not the server's),
+ * and every number is limited to the branches the user can see. Figures the
+ * role is not allowed to see (e.g. revenue for a doctor) are null, not 0.
+ */
+export async function getDashboardStats(ctx: RequestContext) {
+  const { start, end, date } = zonedDayRange(ctx.timezone);
+  const scope = facilityScope(ctx);
+  const todayVisits: Prisma.VisitWhereInput = { AND: [scope as Prisma.VisitWhereInput, { date: { gte: start, lt: end } }] };
 
-    // Get today's appointments count
-    const appointmentsToday = await prisma.visit.count({
-      where: {
-        organizationId,
-        date: {
-          gte: start,
-          lte: end,
-        },
-      },
-    });
+  // Clinic-wide takings are business data: only people who collect money (front desk,
+  // pharmacy) or run the finances see them. Doctors can read a patient's bills, not the till.
+  const canSeeRevenue = hasPermission(ctx, 'finance:read') || hasPermission(ctx, 'billing:write');
+  const canSeeRequests = hasPermission(ctx, 'booking-request:read');
+  const canSeeStock = hasPermission(ctx, 'inventory:read');
 
-    // Get total patients
-    const totalPatients = await prisma.patient.count({ where: { organizationId } });
+  const [appointmentsToday, myAppointmentsToday, totalPatients, totalPrescriptions, revenue, activeAppointments, newBookingRequests, lowStockItems] =
+    await Promise.all([
+      ctx.db.visit.count({ where: { AND: [todayVisits, { status: { not: 'Cancelled' } }] } }),
+      ctx.isClinician
+        ? ctx.db.visit.count({ where: { AND: [todayVisits, { doctorId: ctx.userId, status: { not: 'Cancelled' } }] } })
+        : Promise.resolve(null),
+      ctx.db.patient.count({ where: { deletedAt: null } }),
+      ctx.db.prescription.count({ where: scope as Prisma.PrescriptionWhereInput }),
+      canSeeRevenue
+        ? ctx.db.invoice.aggregate({
+            where: { AND: [scope as Prisma.InvoiceWhereInput, { status: 'Paid', paidAt: { gte: start, lt: end } }] },
+            _sum: { totalAmount: true },
+          })
+        : Promise.resolve(null),
+      ctx.db.visit.findMany({
+        where: { AND: [todayVisits, { status: { in: ['Waiting', 'In Consultation'] } }] },
+        include: { patient: { select: { id: true, name: true, age: true, gender: true, phone: true } } },
+        orderBy: { date: 'asc' },
+        take: 10,
+      }),
+      canSeeRequests ? ctx.db.bookingRequest.count({ where: { status: 'New' } }) : Promise.resolve(null),
+      canSeeStock
+        ? ctx.db.inventory.count({ where: { AND: [scope as Prisma.InventoryWhereInput, { stockCount: { lt: LOW_STOCK_THRESHOLD } }] } })
+        : Promise.resolve(null),
+    ]);
 
-    // Get total prescriptions
-    const totalPrescriptions = await prisma.prescription.count({ where: { organizationId } });
-
-    // Get total revenue
-    const invoices = await prisma.invoice.findMany({
-      where: {
-        organizationId,
-        status: 'Paid',
-        createdAt: {
-          gte: start,
-          lte: end,
-        }
-      },
-      select: { totalAmount: true },
-    });
-
-    const revenueToday = invoices.reduce((sum, inv) => sum + inv.totalAmount, 0);
-
-    // Get recent appointments for the waiting room (in consultation / waiting)
-    const activeAppointments = await prisma.visit.findMany({
-      where: {
-        organizationId,
-        date: {
-          gte: start,
-          lte: end,
-        },
-        status: {
-          in: ['Waiting', 'In Consultation']
-        }
-      },
-      include: {
-        patient: true
-      },
-      orderBy: {
-        date: 'asc'
-      },
-      take: 10
-    });
-
-    return {
-      appointmentsToday,
-      totalPatients,
-      totalPrescriptions,
-      revenueToday,
-      activeAppointments
-    };
-  }
+  return {
+    date,
+    timezone: ctx.timezone,
+    appointmentsToday,
+    myAppointmentsToday,
+    totalPatients,
+    totalPrescriptions,
+    revenueToday: revenue ? paiseToRupees(toPaise(revenue._sum.totalAmount ?? 0)) : null,
+    activeAppointments,
+    newBookingRequests,
+    lowStockItems,
+  };
 }
-
-export const dashboardService = new DashboardService();

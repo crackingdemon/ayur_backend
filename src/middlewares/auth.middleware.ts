@@ -1,43 +1,26 @@
-import { Request, Response, NextFunction } from 'express';
-import jwt from 'jsonwebtoken';
+import type { NextFunction, Request, Response } from 'express';
+import { AUTH_COOKIE, buildContext } from '../services/session.service';
+import { UnauthorizedError } from '../lib/errors';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'super-secure-vaidyaos-secret-key-for-dev';
-
-// Extend Express Request interface to include user
-declare global {
-  namespace Express {
-    interface Request {
-      user?: {
-        userId: string;
-        organizationId: string;
-        email: string;
-        role?: string;
-        facilityId?: string;
-      };
-    }
-  }
+function extractToken(req: Request): string | null {
+  const cookie = (req.cookies as Record<string, string> | undefined)?.[AUTH_COOKIE];
+  if (cookie) return cookie;
+  const header = req.headers.authorization;
+  if (header?.startsWith('Bearer ')) return header.slice(7).trim() || null;
+  return null;
 }
 
-export const requireAuth = (req: Request, res: Response, next: NextFunction) => {
-  const authHeader = req.headers.authorization;
-  const facilityHeader = req.headers['x-facility-id'] as string;
-  const token = req.cookies?.token || (authHeader?.startsWith('Bearer ') ? authHeader.split(' ')[1] : null);
+/** Authenticates the request and attaches `req.ctx` (see auth/context.ts). */
+export async function requireAuth(req: Request, _res: Response, next: NextFunction): Promise<void> {
+  const token = extractToken(req);
+  if (!token) throw new UnauthorizedError('Please log in.', 'NO_SESSION');
+  req.ctx = await buildContext(token, {
+    facilityHeader: req.headers['x-facility-id'] as string | undefined,
+    requestId: req.requestId,
+    ip: req.ip,
+    userAgent: req.headers['user-agent'],
+  });
+  next();
+}
 
-  if (!token) {
-    return res.status(401).json({ error: 'Unauthorized: No token provided' });
-  }
-
-  try {
-    const decoded = jwt.verify(token, JWT_SECRET) as any;
-    req.user = {
-      userId: decoded.userId,
-      organizationId: decoded.organizationId,
-      email: decoded.email,
-      role: decoded.role || 'RECEPTIONIST',
-      facilityId: facilityHeader || undefined
-    };
-    next();
-  } catch (error) {
-    return res.status(401).json({ error: 'Unauthorized: Invalid token' });
-  }
-};
+export { extractToken };

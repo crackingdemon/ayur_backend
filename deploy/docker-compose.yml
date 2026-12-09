@@ -1,0 +1,77 @@
+# VaidyaOS production stack.
+# On the server this file is copied to /root/vaidyaos_live/docker-compose.yml
+# (next to the ayur_backend/ and ayur_frontend/ checkouts). See deploy/README.md.
+#
+#   cd /root/vaidyaos_live && docker compose up -d --build
+#
+# The database is VaidyaOS-only and is NOT reachable from the internet:
+#   - it publishes no port at all;
+#   - it sits on an internal docker network (no route out) that only the backend joins.
+# Backend and frontend listen on 127.0.0.1 only; the public reaches them through nginx.
+name: vaidyaos_live
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  db:
+    image: postgres:17-alpine
+    container_name: vaidya_db
+    restart: always
+    env_file:
+      - ./db.env          # POSTGRES_PASSWORD + APP_DB_PASSWORD. chmod 600, never committed.
+    volumes:
+      # Host folder, not a named volume, so `docker system prune` can never remove it.
+      - ${VAIDYA_DB_DATA:-/srv/vaidyaos/pgdata}:/var/lib/postgresql/data
+      - ./ayur_backend/deploy/db-init:/docker-entrypoint-initdb.d:ro
+    networks:
+      - vaidya_db_net
+    healthcheck:
+      # TCP check, so it only passes once first-time setup has finished.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d vaidyaos"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    shm_size: 128mb
+    mem_limit: 512m
+    logging: *logging
+
+  backend:
+    build: ./ayur_backend
+    container_name: vaidya_backend
+    restart: always
+    env_file:
+      - ./ayur_backend/.env
+    depends_on:
+      db:
+        condition: service_healthy
+    # Only needed to roll back to the old shared Postgres; remove once that copy is retired.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - default
+      - vaidya_db_net
+    ports:
+      - "${VAIDYA_API_BIND:-127.0.0.1:5000}:5000"   # nginx: vaidyaos.weblystics.com/api
+    mem_limit: 768m
+    logging: *logging
+
+  frontend:
+    build: ./ayur_frontend
+    container_name: vaidya_frontend
+    restart: always
+    env_file:
+      - ./ayur_frontend/.env
+    ports:
+      - "${VAIDYA_WEB_BIND:-127.0.0.1:3005}:3000"   # nginx: vaidyaos.weblystics.com
+    mem_limit: 1g
+    logging: *logging
+
+networks:
+  default: {}
+  vaidya_db_net:
+    internal: true

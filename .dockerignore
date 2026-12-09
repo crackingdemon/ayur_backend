@@ -1,0 +1,10 @@
+node_modules
+.git
+dist
+coverage
+tests
+*.log
+# Secrets come from env_file at runtime; never bake them into the image.
+.env
+.env.*
+!.env.example

@@ -6,6 +6,15 @@ datasource db {
   provider = "postgresql"
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Tenancy rule: every row that belongs to a clinic carries `organizationId`, and
+// every link between clinic rows is a COMPOSITE foreign key that includes
+// `organizationId`. The database therefore rejects any link from one clinic's
+// row to another clinic's row, even if application code has a bug.
+// Status/amount rules that Prisma cannot express live as CHECK constraints in
+// prisma/migrations/1_hardening/migration.sql.
+// ─────────────────────────────────────────────────────────────────────────────
+
 enum UserRole {
   ADMIN
   DOCTOR
@@ -13,91 +22,141 @@ enum UserRole {
   PHARMACIST
 }
 
+enum MemberStatus {
+  ACTIVE
+  SUSPENDED
+}
+
 model Organization {
-  id          String   @id @default(uuid())
-  name        String
-  address     String?
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
-  
-  members              OrganizationMember[]
-  patients             Patient[]
-  visits               Visit[]
-  prescriptions        Prescription[]
-  inventory            Inventory[]
-  invoices             Invoice[]
-  transactions         FinancialTransaction[]
-  inventoryLedger      InventoryTransaction[]
-  facilities           Facility[]
-  panchakarma          PanchakarmaTreatment[]
+  id        String   @id @default(uuid())
+  name      String
+  address   String?
+  slug      String   @unique
+  timezone  String   @default("Asia/Kolkata")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  members          OrganizationMember[]
+  patients         Patient[]
+  visits           Visit[]
+  prescriptions    Prescription[]
+  inventory        Inventory[]
+  invoices         Invoice[]
+  transactions     FinancialTransaction[]
+  inventoryLedger  InventoryTransaction[]
+  facilities       Facility[]
+  panchakarma      PanchakarmaTreatment[]
+  invoiceSequences InvoiceSequence[]
+  auditLogs        AuditLog[]
+  idempotencyKeys  IdempotencyKey[]
+  bookingRequests  BookingRequest[]
 }
 
 model Facility {
-  id             String       @id @default(uuid())
+  id             String   @id @default(uuid())
   organizationId String
   name           String
-  type           String       @default("CLINIC")
+  type           String   @default("CLINIC")
   address        String?
   phone          String?
-  createdAt      DateTime     @default(now())
-  updatedAt      DateTime     @updatedAt
-  
-  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  
-  visits         Visit[]
-  inventory      Inventory[]
-  prescriptions  Prescription[]
-  invoices       Invoice[]
-  users          UserFacilityAccess[]
-  transactions   FinancialTransaction[]
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  visits          Visit[]
+  inventory       Inventory[]
+  prescriptions   Prescription[]
+  invoices        Invoice[]
+  users           UserFacilityAccess[]
+  transactions    FinancialTransaction[]
   inventoryLedger InventoryTransaction[]
-  panchakarma    PanchakarmaTreatment[]
+  panchakarma     PanchakarmaTreatment[]
+  schedules       DoctorSchedule[]
+  bookingRequests BookingRequest[]
+
+  @@unique([id, organizationId])
+  @@index([organizationId])
 }
 
-
-
 model UserFacilityAccess {
-  userId     String
-  facilityId String
-  isPrimary  Boolean  @default(false)
-  createdAt  DateTime @default(now())
-  
-  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  facility   Facility @relation(fields: [facilityId], references: [id], onDelete: Cascade)
-  
+  userId         String
+  facilityId     String
+  organizationId String
+  isPrimary      Boolean  @default(false)
+  createdAt      DateTime @default(now())
+
+  user     User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  member   OrganizationMember @relation(fields: [userId, organizationId], references: [userId, organizationId], onDelete: Cascade)
+  facility Facility           @relation(fields: [facilityId, organizationId], references: [id, organizationId], onDelete: Cascade)
+
   @@id([userId, facilityId])
+  @@index([organizationId])
 }
 
 model OrganizationMember {
-  id             String   @id @default(uuid())
-  userId         String
-  organizationId String
-  role           UserRole @default(RECEPTIONIST)
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  id                 String       @id @default(uuid())
+  userId             String
+  organizationId     String
+  role               UserRole     @default(RECEPTIONIST)
+  status             MemberStatus @default(ACTIVE)
+  // Can be assigned patients (independent of role: the clinic owner is often ADMIN + doctor)
+  isClinician        Boolean      @default(false)
+  registrationNumber String?
+  specialization     String?
+  consultationFee    Decimal?     @db.Decimal(12, 2)
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
 
-  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
-  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  facilityAccess UserFacilityAccess[]
+  doctorVisits   Visit[]              @relation("VisitDoctor")
+  schedules      DoctorSchedule[]
+  leaves         DoctorLeave[]
+  sessions       Session[]
 
   @@unique([userId, organizationId])
+  @@index([organizationId, role])
 }
 
 model User {
-  id             String   @id @default(uuid())
-  name           String
-  email          String   @unique
-  passwordHash   String
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  id           String   @id @default(uuid())
+  name         String
+  email        String   @unique
+  passwordHash String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
-  memberships    OrganizationMember[]
+  memberships           OrganizationMember[]
   inventoryTransactions InventoryTransaction[]
   facilityAccess        UserFacilityAccess[]
-  doctorVisits          Visit[] @relation("DoctorVisits")
+  sessions              Session[]
+}
+
+// Server-side session: the JWT only carries the session id, so logout,
+// suspension and role changes take effect immediately.
+model Session {
+  id             String    @id @default(uuid())
+  userId         String
+  organizationId String
+  createdAt      DateTime  @default(now())
+  expiresAt      DateTime
+  revokedAt      DateTime?
+  lastSeenAt     DateTime  @default(now())
+  ip             String?
+  userAgent      String?
+
+  user   User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  member OrganizationMember @relation(fields: [userId, organizationId], references: [userId, organizationId], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([organizationId])
 }
 
 model Patient {
-  id              String   @id @default(uuid())
+  id              String    @id @default(uuid())
   organizationId  String
   name            String
   age             Int
@@ -109,56 +168,63 @@ model Patient {
   drugHistory     String?
   personalHistory String?
   familyHistory   String?
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
   deletedAt       DateTime?
 
-  organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  visits          Visit[]
-  invoices        Invoice[]
-  prescriptions   Prescription[]
-  panchakarma     PanchakarmaTreatment[]
+  organization  Organization           @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  visits        Visit[]
+  invoices      Invoice[]
+  prescriptions Prescription[]
+  panchakarma   PanchakarmaTreatment[]
 
+  @@unique([id, organizationId])
   @@index([organizationId, name])
   @@index([organizationId, phone])
 }
 
 model Visit {
-  id             String   @id @default(uuid())
+  id             String    @id @default(uuid())
   organizationId String
   facilityId     String?
   patientId      String
-  date           DateTime @default(now())
+  date           DateTime  @default(now())
+  // Snapshot of the doctor's name at booking/reassignment time (for printed records).
   doctor         String
-  doctorId       String?  // Links to an actual doctor account
-  doctorUser     User?    @relation("DoctorVisits", fields: [doctorId], references: [id])
+  // User id of the assigned clinician; must be a member of the same clinic (composite FK).
+  doctorId       String?
   reason         String
-  status         String   @default("Scheduled") // Scheduled, Waiting, In Consultation, Completed, Cancelled
-  type           String   @default("Walk-in")   // Walk-in, Online, Call
-  duration       Int      @default(30)          // Duration in minutes
+  status         String    @default("Scheduled") // Scheduled, Waiting, In Consultation, Completed, Cancelled
+  type           String    @default("Walk-in")
+  duration       Int       @default(30)
   checkInTime    DateTime?
   checkoutTime   DateTime?
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
 
-  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  facility       Facility?    @relation(fields: [facilityId], references: [id], onDelete: SetNull)
-  patient        Patient  @relation(fields: [patientId], references: [id], onDelete: Cascade)
-  
+  organization Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  facility     Facility?           @relation(fields: [facilityId, organizationId], references: [id, organizationId], onDelete: NoAction)
+  patient      Patient             @relation(fields: [patientId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  doctorMember OrganizationMember? @relation("VisitDoctor", fields: [doctorId, organizationId], references: [userId, organizationId], onDelete: NoAction)
+
   modernEMR      ModernEMR?
   ayurvedicEMR   AyurvedicEMR?
   diagnosis      Diagnosis?
   prescription   Prescription?
   panchakarma    PanchakarmaTreatment[]
+  bookingRequest BookingRequest?
 
+  @@unique([id, organizationId])
   @@index([organizationId, patientId])
   @@index([organizationId, date])
-  @@index([organizationId, doctor])
+  @@index([organizationId, doctorId, date])
+  @@index([organizationId, facilityId, date])
 }
 
 model ModernEMR {
   id              String   @id @default(uuid())
   visitId         String   @unique
+  organizationId  String
   chiefComplaints String?
   hpi             String?
   pulse           String?
@@ -169,12 +235,15 @@ model ModernEMR {
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
-  visit           Visit    @relation(fields: [visitId], references: [id], onDelete: Cascade)
+  visit Visit @relation(fields: [visitId, organizationId], references: [id, organizationId], onDelete: Cascade)
+
+  @@unique([visitId, organizationId])
 }
 
 model AyurvedicEMR {
   id              String   @id @default(uuid())
   visitId         String   @unique
+  organizationId  String
   prakruti        String?
   vikruti         String?
   sara            String?
@@ -205,12 +274,15 @@ model AyurvedicEMR {
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
-  visit           Visit    @relation(fields: [visitId], references: [id], onDelete: Cascade)
+  visit Visit @relation(fields: [visitId, organizationId], references: [id, organizationId], onDelete: Cascade)
+
+  @@unique([visitId, organizationId])
 }
 
 model Diagnosis {
   id                 String   @id @default(uuid())
   visitId            String   @unique
+  organizationId     String
   provisional        String?
   differential       String?
   ayurvedicDiagnosis String?
@@ -219,49 +291,59 @@ model Diagnosis {
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
 
-  visit              Visit    @relation(fields: [visitId], references: [id], onDelete: Cascade)
+  visit Visit @relation(fields: [visitId, organizationId], references: [id, organizationId], onDelete: Cascade)
+
+  @@unique([visitId, organizationId])
 }
 
 model Inventory {
   id             String   @id @default(uuid())
   organizationId String
+  // null = shared stock for the whole clinic (all items created before branches existed)
   facilityId     String?
   name           String
-  type           String   // Vati, Churna, Asava, Bhasma, Ghrita, Taila, etc.
+  type           String
   stockCount     Int      @default(0)
   unit           String   @default("units")
-  price          Float    @default(0)
+  price          Decimal  @default(0) @db.Decimal(12, 2)
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
-  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  facility       Facility?    @relation(fields: [facilityId], references: [id], onDelete: SetNull)
+  organization      Organization           @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  facility          Facility?              @relation(fields: [facilityId, organizationId], references: [id, organizationId], onDelete: NoAction)
   prescriptionItems PrescriptionItem[]
-  transactions   InventoryTransaction[]
+  transactions      InventoryTransaction[]
+
+  @@unique([id, organizationId])
+  @@index([organizationId, name])
 }
 
 model Prescription {
-  id             String   @id @default(uuid())
+  id             String    @id @default(uuid())
   patientId      String
-  visitId        String   @unique
+  visitId        String    @unique
   organizationId String
   facilityId     String?
-  pathya         String?  // Recommended diet/lifestyle
-  apathya        String?  // Restricted diet/lifestyle
-  vihara         String?  // General lifestyle advice
+  pathya         String?
+  apathya        String?
+  vihara         String?
   notes          String?
-  status         String   @default("Pending") // Pending, Dispensed
+  status         String    @default("Pending") // Pending, Dispensed
   followUpDate   DateTime?
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  dispensedAt    DateTime?
+  dispensedById  String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
 
-  patient        Patient  @relation(fields: [patientId], references: [id], onDelete: Cascade)
-  visit          Visit    @relation(fields: [visitId], references: [id], onDelete: Cascade)
-  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  facility       Facility?    @relation(fields: [facilityId], references: [id], onDelete: SetNull)
-  items          PrescriptionItem[]
-  invoice        Invoice?
+  patient      Patient            @relation(fields: [patientId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  visit        Visit              @relation(fields: [visitId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  organization Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  facility     Facility?          @relation(fields: [facilityId, organizationId], references: [id, organizationId], onDelete: NoAction)
+  items        PrescriptionItem[]
+  invoice      Invoice?
 
+  @@unique([id, organizationId])
+  @@unique([visitId, organizationId])
   @@index([organizationId, patientId])
   @@index([organizationId, status])
 }
@@ -269,79 +351,104 @@ model Prescription {
 model PrescriptionItem {
   id                 String   @id @default(uuid())
   prescriptionId     String
-  inventoryId        String?  // Nullable if entered manually
-  customMedicineName String?  // Used if inventoryId is null
-  dosage             String   // e.g., "1-0-1", "2 tablets"
-  frequency          String?  // e.g., "Twice a day"
-  kala               String?  // e.g., "Pragbhakta", "Adhobhakta", "Before food"
-  anupana            String?  // Vehicle e.g., "Warm Water", "Honey"
-  duration           String   // e.g., "7 days", "1 month"
-  quantity           Int?     // Total units to dispense
+  organizationId     String
+  inventoryId        String?
+  customMedicineName String?
+  dosage             String
+  frequency          String?
+  kala               String?
+  anupana            String?
+  duration           String
+  quantity           Int?
   instructions       String?
-  
-  // Invoicing fields stored at dispense time
-  unitPrice          Float?
-  discount           Float?
-  totalPrice         Float?
-  
-  prescription       Prescription @relation(fields: [prescriptionId], references: [id], onDelete: Cascade)
-  inventory          Inventory?   @relation(fields: [inventoryId], references: [id], onDelete: SetNull)
+  unitPrice          Decimal? @db.Decimal(12, 2)
+  discount           Decimal? @db.Decimal(12, 2)
+  totalPrice         Decimal? @db.Decimal(12, 2)
+
+  prescription Prescription @relation(fields: [prescriptionId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  inventory    Inventory?   @relation(fields: [inventoryId, organizationId], references: [id, organizationId], onDelete: NoAction)
+
+  @@index([prescriptionId])
 }
 
 model InvoiceItem {
-  id             String   @id @default(uuid())
+  id             String  @id @default(uuid())
   invoiceId      String
-  description    String   // "Consultation Fee", "Ashwagandha Churna", etc.
-  quantity       Int      @default(1)
-  unitPrice      Float
-  discount       Float    @default(0)
-  totalPrice     Float
-  
-  invoice        Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  organizationId String
+  description    String
+  quantity       Int     @default(1)
+  unitPrice      Decimal @db.Decimal(12, 2)
+  discount       Decimal @default(0) @db.Decimal(12, 2)
+  totalPrice     Decimal @db.Decimal(12, 2)
+
+  invoice Invoice @relation(fields: [invoiceId, organizationId], references: [id, organizationId], onDelete: Cascade)
+
+  @@index([invoiceId])
 }
 
 model Invoice {
-  id             String   @id @default(uuid())
+  id             String    @id @default(uuid())
   organizationId String
   facilityId     String?
   patientId      String
-  prescriptionId String?  @unique
-  subTotal       Float    @default(0)
-  discount       Float    @default(0)
-  totalAmount    Float
-  status         String   @default("PENDING") // PENDING, PAID, CANCELLED
+  prescriptionId String?   @unique
+  panchakarmaId  String?   @unique
+  invoiceNumber  String?
+  subTotal       Decimal   @default(0) @db.Decimal(12, 2)
+  discount       Decimal   @default(0) @db.Decimal(12, 2)
+  totalAmount    Decimal   @db.Decimal(12, 2)
+  status         String    @default("Unpaid") // Unpaid, Paid, Cancelled
   paymentMethod  String?
-  date           DateTime @default(now())
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  paidAt         DateTime?
+  date           DateTime  @default(now())
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
 
-  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  facility       Facility?    @relation(fields: [facilityId], references: [id], onDelete: SetNull)
-  patient        Patient      @relation(fields: [patientId], references: [id], onDelete: Cascade)
-  prescription   Prescription? @relation(fields: [prescriptionId], references: [id], onDelete: SetNull)
-  panchakarmaId  String?      @unique
-  panchakarma    PanchakarmaTreatment? @relation(fields: [panchakarmaId], references: [id], onDelete: SetNull)
-  items          InvoiceItem[]
+  organization Organization          @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  facility     Facility?             @relation(fields: [facilityId, organizationId], references: [id, organizationId], onDelete: NoAction)
+  patient      Patient               @relation(fields: [patientId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  prescription Prescription?         @relation(fields: [prescriptionId, organizationId], references: [id, organizationId], onDelete: NoAction)
+  panchakarma  PanchakarmaTreatment? @relation(fields: [panchakarmaId, organizationId], references: [id, organizationId], onDelete: NoAction)
+  items        InvoiceItem[]
 
+  @@unique([id, organizationId])
+  @@unique([organizationId, invoiceNumber])
+  @@unique([prescriptionId, organizationId])
+  @@unique([panchakarmaId, organizationId])
   @@index([organizationId, patientId])
   @@index([organizationId, status])
   @@index([organizationId, date])
+}
+
+// Atomic counter for sequential invoice numbers per clinic per Indian financial year.
+model InvoiceSequence {
+  organizationId String
+  fiscalYear     String
+  lastNumber     Int    @default(0)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@id([organizationId, fiscalYear])
 }
 
 model FinancialTransaction {
   id             String   @id @default(uuid())
   organizationId String
   facilityId     String?
-  type           String   // INCOME, EXPENSE
-  amount         Float
-  category       String   // Pharmacy Sales, Inventory Restock, Salary, etc.
+  invoiceId      String?
+  type           String // INCOME, EXPENSE
+  amount         Decimal  @db.Decimal(12, 2)
+  category       String
   description    String?
+  createdById    String?
   date           DateTime @default(now())
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
-  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  facility       Facility?    @relation(fields: [facilityId], references: [id], onDelete: SetNull)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  facility     Facility?    @relation(fields: [facilityId, organizationId], references: [id, organizationId], onDelete: NoAction)
+
+  @@index([organizationId, date])
 }
 
 model InventoryTransaction {
@@ -350,48 +457,154 @@ model InventoryTransaction {
   facilityId     String?
   inventoryId    String
   userId         String
-  type           String   // SALE, RESTOCK, ADJUSTMENT, EXPIRED
-  quantityChange Int      // positive or negative
+  type           String // SALE, RESTOCK, ADJUSTMENT, EXPIRED
+  quantityChange Int
   reason         String?
   createdAt      DateTime @default(now())
-  
-  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  facility       Facility?    @relation(fields: [facilityId], references: [id], onDelete: SetNull)
-  inventory      Inventory    @relation(fields: [inventoryId], references: [id], onDelete: Cascade)
-  user           User         @relation(fields: [userId], references: [id])
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  facility     Facility?    @relation(fields: [facilityId, organizationId], references: [id, organizationId], onDelete: NoAction)
+  inventory    Inventory    @relation(fields: [inventoryId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id])
+
+  @@index([organizationId, inventoryId])
 }
 
 model PanchakarmaTreatment {
-  id             String   @id @default(uuid())
+  id             String    @id @default(uuid())
   patientId      String
   visitId        String?
   organizationId String
   facilityId     String?
-  name           String   // e.g., "Vamana", "Virechana"
-  startDate      DateTime? 
+  name           String
+  startDate      DateTime?
   totalDays      Int
-  status         String   @default("Active") // Active, Completed, Cancelled
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  status         String    @default("Active") // Active, Completed, Cancelled
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
 
-  patient        Patient      @relation(fields: [patientId], references: [id], onDelete: Cascade)
-  visit          Visit?       @relation(fields: [visitId], references: [id], onDelete: SetNull)
-  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  facility       Facility?    @relation(fields: [facilityId], references: [id], onDelete: SetNull)
-  invoice        Invoice?
+  patient      Patient      @relation(fields: [patientId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  visit        Visit?       @relation(fields: [visitId, organizationId], references: [id, organizationId], onDelete: NoAction)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  facility     Facility?    @relation(fields: [facilityId, organizationId], references: [id, organizationId], onDelete: NoAction)
+  invoice      Invoice?
 
-  days           PanchakarmaDay[]
+  days PanchakarmaDay[]
+
+  @@unique([id, organizationId])
+  @@index([organizationId, status])
 }
 
 model PanchakarmaDay {
-  id             String   @id @default(uuid())
+  id             String    @id @default(uuid())
   treatmentId    String
-  dayNumber      Int      // e.g. Day 1, Day 2
-  date           DateTime? // The planned or executed date
-  notes          String?  // Specific instructions for this day
-  status         String   @default("Pending") // Pending, Completed, Missed
+  organizationId String
+  dayNumber      Int
+  date           DateTime?
+  notes          String?
+  status         String    @default("Pending") // Pending, Completed, Missed
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  treatment PanchakarmaTreatment @relation(fields: [treatmentId, organizationId], references: [id, organizationId], onDelete: Cascade)
+
+  @@index([treatmentId])
+}
+
+// Weekly working hours of a clinician at a branch (times are in the clinic's timezone).
+model DoctorSchedule {
+  id             String   @id @default(uuid())
+  organizationId String
+  userId         String
+  facilityId     String
+  dayOfWeek      Int // 0 = Sunday … 6 = Saturday
+  startMinute    Int // minutes after midnight
+  endMinute      Int
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
-  treatment      PanchakarmaTreatment @relation(fields: [treatmentId], references: [id], onDelete: Cascade)
+  member   OrganizationMember @relation(fields: [userId, organizationId], references: [userId, organizationId], onDelete: Cascade)
+  facility Facility           @relation(fields: [facilityId, organizationId], references: [id, organizationId], onDelete: Cascade)
+
+  @@index([organizationId, userId, facilityId, dayOfWeek])
+}
+
+model DoctorLeave {
+  id             String   @id @default(uuid())
+  organizationId String
+  userId         String
+  startAt        DateTime
+  endAt          DateTime
+  reason         String?
+  createdById    String?
+  createdAt      DateTime @default(now())
+
+  member OrganizationMember @relation(fields: [userId, organizationId], references: [userId, organizationId], onDelete: Cascade)
+
+  @@index([organizationId, userId, startAt])
+}
+
+// Append-only (a DB trigger blocks UPDATE/DELETE). Holds who did what, when, and
+// before/after snapshots of clinical records (this is the EMR version history).
+model AuditLog {
+  id             String   @id @default(uuid())
+  organizationId String?
+  userId         String?
+  facilityId     String?
+  action         String
+  entityType     String?
+  entityId       String?
+  changes        Json?
+  metadata       Json?
+  ip             String?
+  userAgent      String?
+  requestId      String?
+  createdAt      DateTime @default(now())
+
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+
+  @@index([organizationId, createdAt])
+  @@index([organizationId, entityType, entityId])
+}
+
+model IdempotencyKey {
+  id             String   @id @default(uuid())
+  organizationId String
+  userId         String
+  key            String
+  method         String
+  path           String
+  requestHash    String
+  statusCode     Int?
+  responseBody   Json?
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, key])
+}
+
+// Online appointment requests from the public booking page. Staff confirm them
+// by phone and convert them into a real appointment.
+model BookingRequest {
+  id             String   @id @default(uuid())
+  organizationId String
+  facilityId     String?
+  name           String
+  phone          String
+  preferredDate  String?
+  preferredTime  String?
+  message        String?
+  status         String   @default("New") // New, Converted, Dismissed
+  visitId        String?  @unique
+  ip             String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  facility     Facility?    @relation(fields: [facilityId, organizationId], references: [id, organizationId], onDelete: NoAction)
+  visit        Visit?       @relation(fields: [visitId, organizationId], references: [id, organizationId], onDelete: NoAction)
+
+  @@unique([visitId, organizationId])
+  @@index([organizationId, status, createdAt])
 }

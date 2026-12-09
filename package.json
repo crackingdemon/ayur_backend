@@ -6,7 +6,12 @@
   "scripts": {
     "start": "node dist/index.js",
     "dev": "nodemon src/index.ts",
-    "build": "tsc"
+    "build": "tsc",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
+    "test": "vitest run",
+    "test:local": "scripts/with-local-db.sh vaidyaos_test vitest run",
+    "db:migrate:local": "scripts/with-local-db.sh vaidyaos_dev prisma migrate deploy",
+    "dev:local": "scripts/with-local-db.sh vaidyaos_dev nodemon src/index.ts"
   },
   "keywords": [],
   "author": "",
@@ -36,9 +41,12 @@
     "@types/jsonwebtoken": "^9.0.10",
     "@types/node": "^25.9.0",
     "@types/pg": "^8.20.0",
+    "@types/supertest": "^7.2.1",
     "nodemon": "^3.1.14",
     "prisma": "^7.8.0",
+    "supertest": "^7.3.2",
     "ts-node": "^10.9.2",
-    "typescript": "^6.0.3"
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.12"
   }
 }

@@ -1,167 +1,251 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.prescriptionService = exports.PrescriptionService = void 0;
-const prisma_1 = require("../lib/prisma");
-class PrescriptionService {
-    async savePrescription(organizationId, visitId, data) {
-        // Verify the visit belongs to the correct organization to prevent IDOR
-        const visit = await prisma_1.prisma.visit.findFirst({
-            where: { id: visitId, organizationId },
-        });
-        if (!visit) {
-            throw new Error("Visit not found or does not belong to this organization");
-        }
-        // We use an upsert to either create a new prescription or update an existing one for the visit
-        const prescription = await prisma_1.prisma.prescription.upsert({
-            where: { visitId }, // Unique constraint handles the match
-            create: {
-                patientId: visit.patientId,
-                organizationId,
-                visitId,
-                pathya: data.pathya,
-                apathya: data.apathya,
-                vihara: data.vihara,
-                notes: data.notes,
-                followUpDate: data.followUpDate ? new Date(data.followUpDate) : null,
-                items: {
-                    create: data.items,
-                }
-            },
-            update: {
-                pathya: data.pathya,
-                apathya: data.apathya,
-                vihara: data.vihara,
-                notes: data.notes,
-                followUpDate: data.followUpDate ? new Date(data.followUpDate) : null,
-                items: {
-                    deleteMany: {}, // Delete all old items
-                    create: data.items, // Recreate with new list
-                }
-            },
-            include: {
-                items: true,
-            }
-        });
-        return prescription;
+exports.PRESCRIPTION_FIELDS = void 0;
+exports.savePrescription = savePrescription;
+exports.getPrescriptionForVisit = getPrescriptionForVisit;
+exports.listPrescriptions = listPrescriptions;
+exports.dispensePrescription = dispensePrescription;
+const context_1 = require("../auth/context");
+const audit_1 = require("../lib/audit");
+const errors_1 = require("../lib/errors");
+const http_1 = require("../lib/http");
+const money_1 = require("../lib/money");
+const visit_rules_1 = require("./visit.rules");
+const billing_service_1 = require("./billing.service");
+exports.PRESCRIPTION_FIELDS = ['pathya', 'apathya', 'vihara', 'notes', 'followUpDate'];
+const fullInclude = {
+    items: { include: { inventory: true } },
+    invoice: { select: { id: true, invoiceNumber: true, status: true, totalAmount: true } },
+};
+/**
+ * Inventory used on a prescription must belong to the visit's branch, or be
+ * clinic-wide stock (facilityId null). Medicines of another branch cannot be
+ * prescribed/dispensed against this visit.
+ */
+function assertInventoryUsable(ctx, branchId, inv) {
+    const ok = branchId ? inv.facilityId === null || inv.facilityId === branchId : (0, context_1.canAccessFacility)(ctx, inv.facilityId);
+    if (!ok) {
+        throw new errors_1.ConflictError(`"${inv.name}" is stocked at a different branch.`, 'INVENTORY_OTHER_BRANCH');
     }
-    async getPrescription(organizationId, visitId) {
-        return await prisma_1.prisma.prescription.findFirst({
-            where: { visitId, organizationId },
-            include: {
-                items: {
-                    include: {
-                        inventory: true,
-                    }
-                }
-            }
-        });
-    }
-    async getAllPrescriptions(organizationId, page = 1, limit = 20, search = "") {
-        const skip = (page - 1) * limit;
-        const whereClause = { organizationId };
-        if (search) {
-            whereClause.visit = {
-                patient: {
-                    name: {
-                        contains: search,
-                        mode: 'insensitive'
-                    }
-                }
-            };
+}
+function summarizeItems(items) {
+    return items.map((i) => ({ inventoryId: i.inventoryId, name: i.customMedicineName, quantity: i.quantity, dosage: i.dosage }));
+}
+async function savePrescription(ctx, visitId, input) {
+    return ctx.db.$transaction(async (tx) => {
+        const visit = await (0, visit_rules_1.loadVisit)(ctx, tx, visitId);
+        (0, visit_rules_1.assertClinicallyWritable)(visit);
+        (0, visit_rules_1.assertAssignedOrAdmin)(ctx, visit, 'write the prescription');
+        const existing = await tx.prescription.findUnique({ where: { visitId }, include: { items: true } });
+        if (existing?.status === 'Dispensed') {
+            throw new errors_1.ConflictError('This prescription has already been dispensed and can no longer be changed.', 'ALREADY_DISPENSED');
         }
-        const [data, total] = await Promise.all([
-            prisma_1.prisma.prescription.findMany({
-                where: whereClause,
-                skip,
-                take: limit,
-                orderBy: { createdAt: 'desc' },
-                include: {
-                    visit: {
-                        include: {
-                            patient: true
-                        }
-                    },
-                    items: {
-                        include: {
-                            inventory: true
-                        }
-                    }
-                }
-            }),
-            prisma_1.prisma.prescription.count({ where: whereClause })
-        ]);
-        return {
-            data,
-            meta: {
-                total,
-                page,
-                limit,
-                totalPages: Math.ceil(total / limit)
+        for (const item of input.items) {
+            if (!item.inventoryId && !item.customMedicineName) {
+                throw new errors_1.BadRequestError('Each medicine needs an inventory item or a name.', 'MEDICINE_REQUIRED');
             }
+        }
+        const inventoryIds = [...new Set(input.items.map((i) => i.inventoryId).filter((x) => Boolean(x)))];
+        if (inventoryIds.length) {
+            const inventory = await tx.inventory.findMany({ where: { id: { in: inventoryIds } }, select: { id: true, name: true, facilityId: true } });
+            if (inventory.length !== inventoryIds.length) {
+                throw new errors_1.BadRequestError('A medicine on this prescription does not exist in this clinic.', 'INVALID_INVENTORY');
+            }
+            inventory.forEach((inv) => assertInventoryUsable(ctx, visit.facilityId, inv));
+        }
+        const fields = {
+            pathya: input.pathya ?? null,
+            apathya: input.apathya ?? null,
+            vihara: input.vihara ?? null,
+            notes: input.notes ?? null,
+            followUpDate: input.followUpDate ?? null,
         };
-    }
-    async dispensePrescription(organizationId, prescriptionId, userId, dispensedItems) {
-        return await prisma_1.prisma.$transaction(async (tx) => {
-            // 1. Get prescription with items and current inventory stock
-            const prescription = await tx.prescription.findFirst({
-                where: { id: prescriptionId, organizationId },
-                include: {
-                    items: {
-                        include: { inventory: true }
-                    }
-                }
+        const prescription = existing
+            ? await tx.prescription.update({ where: { id: existing.id }, data: fields })
+            : await tx.prescription.create({
+                data: {
+                    ...fields,
+                    organizationId: ctx.organizationId,
+                    patientId: visit.patientId,
+                    visitId,
+                    facilityId: visit.facilityId,
+                },
             });
-            if (!prescription)
-                throw new Error("Prescription not found");
-            if (prescription.status === "Dispensed")
-                throw new Error("Prescription is already dispensed");
-            // 2. Process each item for atomic stock deduction
-            for (const item of prescription.items) {
-                const dispensedData = dispensedItems?.[item.id];
-                const quantity = dispensedData?.quantity ?? (item.quantity || 0);
-                // Deduct stock if it's an inventory item
-                if (item.inventoryId && item.inventory) {
-                    if (quantity > 0) {
-                        // Phase 4: Atomic update to prevent race conditions
-                        const updatedInv = await tx.inventory.updateMany({
-                            where: {
-                                id: item.inventoryId,
-                                stockCount: { gte: quantity } // Ensure stock is sufficient atomically
-                            },
-                            data: { stockCount: { decrement: quantity } }
-                        });
-                        if (updatedInv.count === 0) {
-                            throw new Error(`Insufficient stock for ${item.inventory.name} (Requested: ${quantity})`);
-                        }
-                        // Phase 4: Log InventoryTransaction
-                        await tx.inventoryTransaction.create({
-                            data: {
-                                organizationId,
-                                inventoryId: item.inventoryId,
-                                userId: userId,
-                                type: "SALE",
-                                quantityChange: -quantity,
-                                reason: `Dispensed for Prescription ${prescription.id}`
-                            }
-                        });
+        await tx.prescriptionItem.deleteMany({ where: { prescriptionId: prescription.id } });
+        if (input.items.length) {
+            await tx.prescriptionItem.createMany({
+                data: input.items.map((i) => ({
+                    organizationId: ctx.organizationId,
+                    prescriptionId: prescription.id,
+                    inventoryId: i.inventoryId ?? null,
+                    customMedicineName: i.inventoryId ? null : (i.customMedicineName ?? null),
+                    dosage: i.dosage,
+                    frequency: i.frequency ?? null,
+                    kala: i.kala ?? null,
+                    anupana: i.anupana ?? null,
+                    duration: i.duration,
+                    quantity: i.quantity ?? null,
+                    instructions: i.instructions ?? null,
+                })),
+            });
+        }
+        const beforeItems = existing ? summarizeItems(existing.items) : [];
+        const afterItems = summarizeItems(input.items.map((i) => ({
+            inventoryId: i.inventoryId ?? null,
+            customMedicineName: i.inventoryId ? null : (i.customMedicineName ?? null),
+            quantity: i.quantity ?? null,
+            dosage: i.dosage,
+        })));
+        const fieldDiff = (0, audit_1.diffFields)((existing ?? null), fields, exports.PRESCRIPTION_FIELDS);
+        const itemsChanged = JSON.stringify(beforeItems) !== JSON.stringify(afterItems);
+        await (0, audit_1.audit)(ctx, {
+            action: existing ? 'prescription.update' : 'prescription.create',
+            entityType: 'Prescription',
+            entityId: prescription.id,
+            facilityId: visit.facilityId,
+            changes: {
+                before: { ...(fieldDiff?.before ?? {}), ...(itemsChanged ? { items: beforeItems } : {}) },
+                after: { ...(fieldDiff?.after ?? {}), ...(itemsChanged ? { items: afterItems } : {}) },
+            },
+            metadata: { visitId },
+        }, tx);
+        return tx.prescription.findUnique({ where: { id: prescription.id }, include: fullInclude });
+    });
+}
+async function getPrescriptionForVisit(ctx, visitId) {
+    const visit = await (0, visit_rules_1.loadVisit)(ctx, ctx.db, visitId);
+    const prescription = await ctx.db.prescription.findUnique({ where: { visitId: visit.id }, include: fullInclude });
+    if (!prescription)
+        throw new errors_1.NotFoundError('Prescription');
+    await (0, audit_1.audit)(ctx, { action: 'prescription.view', entityType: 'Prescription', entityId: prescription.id, facilityId: visit.facilityId });
+    return prescription;
+}
+async function listPrescriptions(ctx, p, search, status) {
+    const and = [(0, context_1.facilityScope)(ctx)];
+    if (search)
+        and.push({ patient: { name: { contains: search, mode: 'insensitive' } } });
+    if (status)
+        and.push({ status });
+    const where = { AND: and };
+    const [data, total] = await Promise.all([
+        ctx.db.prescription.findMany({
+            where,
+            ...(0, http_1.paginate)(p),
+            orderBy: { createdAt: 'desc' },
+            include: {
+                // Only what the pharmacy list needs — not the patient's medical history.
+                visit: { select: { id: true, date: true, doctor: true, doctorId: true, status: true, patient: { select: { id: true, name: true, phone: true, age: true, gender: true } } } },
+                ...fullInclude,
+            },
+        }),
+        ctx.db.prescription.count({ where }),
+    ]);
+    return { data, meta: (0, http_1.pageMeta)(p, total) };
+}
+/**
+ * Dispense = hand over medicines + deduct stock + record the sale + raise the bill,
+ * all in ONE transaction:
+ *  1. claim the prescription (Pending → Dispensed) with a conditional update, so
+ *     two pharmacists clicking at once cannot dispense twice;
+ *  2. for each inventory line, decrement stock only if enough is left (atomic
+ *     `stockCount >= qty` check) and write a SALE ledger row;
+ *  3. price every line on the server and create a numbered invoice.
+ * Any failure (e.g. insufficient stock) rolls everything back.
+ */
+async function dispensePrescription(ctx, prescriptionId, overrides = {}) {
+    return ctx.db.$transaction(async (tx) => {
+        const rx = await tx.prescription.findUnique({
+            where: { id: prescriptionId },
+            include: { items: { include: { inventory: true } }, invoice: { select: { id: true } } },
+        });
+        if (!rx || !(0, context_1.canAccessFacility)(ctx, rx.facilityId))
+            throw new errors_1.NotFoundError('Prescription');
+        if (rx.status === 'Dispensed')
+            throw new errors_1.ConflictError('This prescription has already been dispensed.', 'ALREADY_DISPENSED');
+        const known = new Set(rx.items.map((i) => i.id));
+        const unknown = Object.keys(overrides).filter((id) => !known.has(id));
+        if (unknown.length)
+            throw new errors_1.BadRequestError('Some items are not part of this prescription.', 'UNKNOWN_ITEM', { itemIds: unknown });
+        const claimed = await tx.prescription.updateMany({
+            where: { id: prescriptionId, status: 'Pending' },
+            data: { status: 'Dispensed', dispensedAt: new Date(), dispensedById: ctx.userId },
+        });
+        if (claimed.count === 0)
+            throw new errors_1.ConflictError('This prescription has already been dispensed.', 'ALREADY_DISPENSED');
+        // Consistent lock order across concurrent dispenses avoids deadlocks.
+        const items = [...rx.items].sort((a, b) => (a.inventoryId ?? '').localeCompare(b.inventoryId ?? '') || a.id.localeCompare(b.id));
+        const lines = [];
+        for (const item of items) {
+            const o = overrides[item.id];
+            const quantity = o?.quantity ?? item.quantity ?? 0;
+            let unitPaise;
+            let description;
+            if (item.inventoryId && item.inventory) {
+                const inv = item.inventory;
+                assertInventoryUsable(ctx, rx.facilityId, inv);
+                unitPaise = (0, money_1.toPaise)(inv.price);
+                description = inv.name;
+                if (quantity > 0) {
+                    const updated = await tx.inventory.updateMany({
+                        where: { id: inv.id, stockCount: { gte: quantity } },
+                        data: { stockCount: { decrement: quantity } },
+                    });
+                    if (updated.count === 0) {
+                        const current = await tx.inventory.findUnique({ where: { id: inv.id }, select: { stockCount: true } });
+                        throw new errors_1.ConflictError(`Not enough stock for ${inv.name}: ${current?.stockCount ?? 0} ${inv.unit} left, ${quantity} requested.`, 'INSUFFICIENT_STOCK', { inventoryId: inv.id, available: current?.stockCount ?? 0, requested: quantity });
                     }
-                }
-                // Update PrescriptionItem with actually dispensed quantity
-                if (quantity !== item.quantity) {
-                    await tx.prescriptionItem.update({
-                        where: { id: item.id },
-                        data: { quantity }
+                    await tx.inventoryTransaction.create({
+                        data: {
+                            organizationId: ctx.organizationId,
+                            facilityId: inv.facilityId ?? rx.facilityId,
+                            inventoryId: inv.id,
+                            userId: ctx.userId,
+                            type: 'SALE',
+                            quantityChange: -quantity,
+                            reason: `Dispensed for prescription ${rx.id}`,
+                        },
                     });
                 }
             }
-            // 3. Update Prescription Status
-            await tx.prescription.update({
-                where: { id: prescription.id },
-                data: { status: "Dispensed" }
+            else {
+                unitPaise = (0, money_1.toPaise)(o?.unitPrice ?? item.unitPrice ?? 0);
+                description = item.customMedicineName || 'Medicine';
+            }
+            const discountPaise = (0, money_1.toPaise)(o?.discount ?? 0);
+            const line = (0, billing_service_1.priceLine)(description, quantity, unitPaise, quantity > 0 ? discountPaise : 0);
+            await tx.prescriptionItem.update({
+                where: { id: item.id },
+                data: {
+                    quantity,
+                    unitPrice: (0, money_1.paiseToDecimalString)(line.unitPaise),
+                    discount: (0, money_1.paiseToDecimalString)(line.discountPaise),
+                    totalPrice: (0, money_1.paiseToDecimalString)(line.totalPaise),
+                },
             });
-            return { success: true, message: "Prescription dispensed successfully" };
-        });
-    }
+            if (quantity > 0)
+                lines.push(line);
+        }
+        let invoice = null;
+        if (lines.length && !rx.invoice) {
+            invoice = await (0, billing_service_1.insertInvoice)(ctx, tx, {
+                patientId: rx.patientId,
+                facilityId: rx.facilityId,
+                prescriptionId: rx.id,
+                lines,
+            });
+        }
+        await (0, audit_1.audit)(ctx, {
+            action: 'prescription.dispense',
+            entityType: 'Prescription',
+            entityId: rx.id,
+            facilityId: rx.facilityId,
+            changes: { before: { status: 'Pending' }, after: { status: 'Dispensed' } },
+            metadata: {
+                items: items.map((i) => ({ itemId: i.id, quantity: overrides[i.id]?.quantity ?? i.quantity ?? 0 })),
+                invoiceId: invoice?.id ?? null,
+            },
+        }, tx);
+        const prescription = await tx.prescription.findUnique({ where: { id: rx.id }, include: fullInclude });
+        return { success: true, message: 'Prescription dispensed', prescription, invoice };
+    });
 }
-exports.PrescriptionService = PrescriptionService;
-exports.prescriptionService = new PrescriptionService();

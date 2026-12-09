@@ -1,22 +1,26 @@
-import { Request, Response, NextFunction } from 'express';
-import { UserRole } from '@prisma/client';
+import type { NextFunction, Request, Response } from 'express';
+import type { Permission } from '../auth/permissions';
+import { getCtx } from '../auth/context';
+import { ForbiddenError } from '../lib/errors';
 
-export const requireRole = (allowedRoles: UserRole[]) => {
-  return (req: Request, res: Response, next: NextFunction) => {
-    const userRole = req.user?.role as UserRole;
-    
-    if (!userRole) {
-      return res.status(401).json({ error: 'Unauthorized: No role assigned' });
+/** Route guard: the caller's role (loaded from the DB) must grant `permission`. */
+export function requirePermission(permission: Permission) {
+  return function permissionGuard(req: Request, _res: Response, next: NextFunction): void {
+    const ctx = getCtx(req);
+    if (!ctx.permissions.has(permission)) {
+      throw new ForbiddenError('You do not have permission for this action', 'FORBIDDEN', { permission });
     }
-
-    if (userRole === 'ADMIN') {
-      return next(); // Admin can access everything
-    }
-
-    if (!allowedRoles.includes(userRole)) {
-      return res.status(403).json({ error: 'Forbidden: You do not have permission for this action' });
-    }
-
     next();
   };
-};
+}
+
+/** Passes if the caller has ANY of the given permissions. */
+export function requireAnyPermission(permissions: Permission[]) {
+  return function anyPermissionGuard(req: Request, _res: Response, next: NextFunction): void {
+    const ctx = getCtx(req);
+    if (!permissions.some((p) => ctx.permissions.has(p))) {
+      throw new ForbiddenError('You do not have permission for this action', 'FORBIDDEN', { permissions });
+    }
+    next();
+  };
+}

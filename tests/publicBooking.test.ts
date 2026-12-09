@@ -1,0 +1,84 @@
+import request from 'supertest';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { addStaff, app, day, signupClinic, type Clinic, type Staff } from './helpers';
+import { prisma } from '../src/lib/prisma';
+
+describe('public booking page → staff inbox → appointment', () => {
+  let C: Clinic;
+  let rec: Staff;
+  let doc: Staff;
+  const pub = () => request(app());
+
+  beforeAll(async () => {
+    C = await signupClinic('Public Clinic');
+    rec = await addStaff(C, 'RECEPTIONIST');
+    doc = await addStaff(C, 'DOCTOR');
+  });
+
+  it('exposes only public clinic fields', async () => {
+    const res = await pub().get(`/api/public/clinics/${C.slug}`);
+    expect(res.status).toBe(200);
+    expect(res.body.name).toBe('Public Clinic');
+    expect(res.body.facilities).toHaveLength(1);
+    const text = JSON.stringify(res.body);
+    expect(text).not.toContain(C.orgId);
+    expect(text).not.toContain(C.email);
+    expect(text).not.toMatch(/passwordHash|members|patients/);
+    expect((await pub().get('/api/public/clinics/no-such-clinic')).status).toBe(404);
+    expect((await pub().get('/api/public/clinics/..%2F..%2Fetc')).status).toBe(400);
+  });
+
+  it('accepts a request; validates date and phone; honeypot is silently dropped', async () => {
+    const url = `/api/public/clinics/${C.slug}/booking-requests`;
+    const ok = await pub().post(url).send({ name: 'Asha', phone: '+91 98765-43210', preferredDate: day(2), preferredTime: '10:30' });
+    expect(ok.status).toBe(202);
+    expect((await pub().post(url).send({ name: 'Old', phone: '9876543210', preferredDate: day(-1) })).body.code).toBe('DATE_IN_PAST');
+    expect((await pub().post(url).send({ name: 'Bad', phone: 'call me' })).status).toBe(400);
+    expect((await pub().post(url).send({ name: 'X', phone: '9876543210', organizationId: C.orgId })).status).toBe(400);
+
+    const bot = await pub().post(url).send({ name: 'Bot', phone: '9000000001', website: 'http://spam.example' });
+    expect(bot.status).toBe(202);
+    expect(await prisma.bookingRequest.count({ where: { name: 'Bot' } })).toBe(0);
+
+    // resubmitting the same request does not create duplicates
+    await pub().post(url).send({ name: 'Asha', phone: '+91 98765-43210', preferredDate: day(2), preferredTime: '10:30' });
+    expect(await prisma.bookingRequest.count({ where: { organizationId: C.orgId, phone: '+919876543210' } })).toBe(1);
+  });
+
+  it('staff convert a request by booking it; it cannot be converted twice', async () => {
+    const inbox = await rec.agent.get('/api/booking-requests?status=New');
+    expect(inbox.status).toBe(200);
+    const reqRow = inbox.body.data.find((r: { name: string }) => r.name === 'Asha');
+    expect(reqRow).toBeTruthy();
+
+    const bookIt = (agent: Staff['agent']) =>
+      agent.post('/api/appointments').send({
+        isNewPatient: true, name: 'Asha', age: 33, gender: 'Female', phone: reqRow.phone,
+        date: day(2), time: '10:30', duration: 15, reason: 'Online request', source: 'Online',
+        doctorId: doc.id, bookingRequestId: reqRow.id,
+      });
+    const first = await bookIt(rec.agent);
+    expect(first.status).toBe(201);
+    const after = await prisma.bookingRequest.findUnique({ where: { id: reqRow.id } });
+    expect(after!.status).toBe('Converted');
+    expect(after!.visitId).toBe(first.body.id);
+
+    const second = await bookIt(C.admin);
+    expect(second.status).toBe(409);
+    expect(second.body.code).toBe('REQUEST_ALREADY_HANDLED');
+    expect((await rec.agent.patch(`/api/booking-requests/${reqRow.id}`).send({ status: 'Dismissed' })).status).toBe(409);
+  });
+
+  it('requests are private to the clinic', async () => {
+    const other = await signupClinic();
+    const res = await other.admin.get('/api/booking-requests');
+    expect(res.body.data).toHaveLength(0);
+    const anyRow = await prisma.bookingRequest.findFirst({ where: { organizationId: C.orgId } });
+    expect((await other.admin.patch(`/api/booking-requests/${anyRow!.id}`).send({ status: 'Dismissed' })).status).toBe(404);
+    const conv = await other.admin.post('/api/appointments').send({
+      isNewPatient: true, name: 'x', age: 1, gender: 'M', phone: '1234567', date: day(3), time: '10:00', duration: 15,
+      reason: 'x', source: 'x', doctorId: other.adminId, bookingRequestId: anyRow!.id,
+    });
+    expect(conv.status).toBeGreaterThanOrEqual(400);
+  });
+});
