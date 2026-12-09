@@ -19,13 +19,30 @@ APP_PW=$(grep -E '^APP_DB_PASSWORD=' db.env | head -1 | cut -d= -f2-)
 URL="postgresql://vaidyaos_app:${APP_PW}@vaidya_db:5432/vaidyaos"
 run() { docker compose run --rm --no-deps -T -e DATABASE_URL="$URL" backend "$@"; }
 
+baseline_diff() {
+  run npx prisma migrate diff --from-config-datasource --to-schema prisma/preflight/baseline.schema.prisma --script \
+    | grep -vE '^Loaded Prisma|^[┌│└]' | grep -vE '^\s*(--.*)?$' || true
+}
+
 if [ "${1:-}" = "first-time" ]; then
-  echo "== 1/3 schema must equal the baseline (expect: empty migration)"
-  diff_out=$(run npx prisma migrate diff --from-config-datasource --to-schema prisma/preflight/baseline.schema.prisma --script)
-  if echo "$diff_out" | grep -qiE '^\s*(CREATE|ALTER|DROP)\b'; then
-    echo "$diff_out"
-    echo "STOP: the database does not match the baseline schema. Nothing was changed." >&2
-    exit 1
+  echo "== 1/3 schema must equal the baseline"
+  stmts=$(baseline_diff)
+  if [ -n "$stmts" ]; then
+    # Old databases were created with `prisma db push` and can lack indexes that the
+    # code declared later. Adding a plain index changes no data, so that (and only
+    # that) is fixed here, in one transaction. Anything else stops the script.
+    if echo "$stmts" | grep -qvE '^CREATE INDEX "'; then
+      echo "$stmts"
+      echo "STOP: the database differs from the baseline schema in more than missing indexes. Nothing was changed." >&2
+      exit 1
+    fi
+    echo "   only missing indexes ($(echo "$stmts" | wc -l | tr -d ' ')); adding them:"
+    echo "$stmts" | sed 's/^/     /'
+    { echo "BEGIN;"; echo "$stmts"; echo "COMMIT;"; } | run npx prisma db execute --stdin
+    stmts=$(baseline_diff)
+    if [ -n "$stmts" ]; then
+      echo "$stmts"; echo "STOP: still differs from the baseline after adding indexes." >&2; exit 1
+    fi
   fi
   echo "   matches baseline"
   echo "== 2/3 marking 0_init as already applied"
