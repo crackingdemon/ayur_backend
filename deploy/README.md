@@ -88,7 +88,8 @@ Prepare while the old version keeps running:
    `docker save vaidyaos_rollback/backend:pre-v2 vaidyaos_rollback/frontend:pre-v2 | gzip > /srv/vaidyaos/rollback/pre-v2-images.tar.gz`
    and write `docker-compose.rollback.yml` (old images, `ayur_backend/.env.pre-v2`, same ports).
 
-Switch (about 5 minutes of downtime, at a quiet hour):
+Switch (a few minutes of downtime, at a quiet hour). `deploy/switch-from-shared-postgres.sh`
+does all of this, with automatic recovery if a step fails:
 
 1. `docker stop vaidya_backend` (no more writes to the old DB).
 2. `ayur_backend/deploy/copy-from-host-postgres.sh` (fresh copy, row counts verified).
