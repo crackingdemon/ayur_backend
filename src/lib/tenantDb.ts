@@ -43,6 +43,8 @@ const TENANT_MODELS = new Set([
   'AuditLog',
   'IdempotencyKey',
   'BookingRequest',
+  'OnlineBookingHours',
+  'OnlineBookingClosure',
 ]);
 
 const WHERE_OPERATIONS = new Set([

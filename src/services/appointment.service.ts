@@ -6,6 +6,7 @@ import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '.
 import { pageMeta, paginate, type Pagination } from '../lib/http';
 import { zonedDayRange, zonedToUtc } from '../lib/time';
 import { assertDoctorAssignable, checkDoctorAvailability } from './doctorAssignment.service';
+import { slotLockKey } from './onlineBooking.service';
 import { TRANSITIONS, assertAssignedOrAdmin, loadVisit, type VisitStatus } from './visit.rules';
 
 const patientSummary = { select: { id: true, name: true, age: true, gender: true, phone: true } } as const;
@@ -76,6 +77,8 @@ export async function bookAppointment(ctx: RequestContext, input: BookInput) {
       durationMinutes: input.duration,
       force: input.force,
     });
+    // Queue with online requests for this branch-day, so the public page never hands out a place taken here.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${slotLockKey(ctx.organizationId, facilityId, input.date)}))`;
 
     const visit = await tx.visit.create({
       data: {

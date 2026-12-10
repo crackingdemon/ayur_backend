@@ -31,6 +31,7 @@ async function createFacility(ctx, data) {
                 type: data.type || 'CLINIC',
                 address: data.address ?? null,
                 phone: data.phone ?? null,
+                onlineBooking: data.onlineBooking ?? true,
             },
         });
         // Creator gets explicit access (matters if their role is later changed from ADMIN).
@@ -54,7 +55,7 @@ async function updateFacility(ctx, facilityId, data) {
             entityType: 'Facility',
             entityId: facilityId,
             facilityId,
-            changes: (0, audit_1.diffFields)(before, data, ['name', 'type', 'address', 'phone']),
+            changes: (0, audit_1.diffFields)(before, data, ['name', 'type', 'address', 'phone', 'onlineBooking']),
         }, tx);
         return updated;
     });

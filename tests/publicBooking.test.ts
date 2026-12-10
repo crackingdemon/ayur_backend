@@ -82,3 +82,57 @@ describe('public booking page → staff inbox → appointment', () => {
     expect(conv.status).toBeGreaterThanOrEqual(400);
   });
 });
+
+describe('branches on the public booking page', () => {
+  const pub = () => request(app());
+
+  it('a hidden branch is not listed and cannot be requested; the one listed branch is used by default', async () => {
+    const K = await signupClinic('Two Branch Clinic');
+    const url = `/api/public/clinics/${K.slug}/booking-requests`;
+    const second = await K.admin.post('/api/facilities').send({ name: 'Jungle Branch' });
+    expect(second.status).toBe(201);
+    expect(second.body.onlineBooking).toBe(true);
+
+    let page = await pub().get(`/api/public/clinics/${K.slug}`);
+    expect(page.body.facilities.map((f: { name: string }) => f.name)).toEqual(['Main Clinic', 'Jungle Branch']);
+    expect(page.body.bookingOpen).toBe(true);
+
+    const rec = await addStaff(K, 'RECEPTIONIST');
+    expect((await rec.agent.patch(`/api/facilities/${second.body.id}`).send({ onlineBooking: false })).status).toBe(403);
+
+    const hide = await K.admin.patch(`/api/facilities/${second.body.id}`).send({ onlineBooking: false });
+    expect(hide.status).toBe(200);
+    expect(hide.body.onlineBooking).toBe(false);
+    expect(await prisma.auditLog.count({ where: { organizationId: K.orgId, action: 'facility.update', entityId: second.body.id } })).toBe(1);
+
+    page = await pub().get(`/api/public/clinics/${K.slug}`);
+    expect(page.body.facilities.map((f: { id: string }) => f.id)).toEqual([K.mainFacilityId]);
+    expect(JSON.stringify(page.body)).not.toContain('onlineBooking');
+
+    const blocked = await pub().post(url).send({ name: 'Ravi', phone: '9811111111', facilityId: second.body.id });
+    expect(blocked.status).toBe(400);
+    expect(blocked.body.code).toBe('UNKNOWN_BRANCH');
+    expect(await prisma.bookingRequest.count({ where: { organizationId: K.orgId, name: 'Ravi' } })).toBe(0);
+
+    expect((await pub().post(url).send({ name: 'Meera', phone: '9822222222' })).status).toBe(202);
+    const row = await prisma.bookingRequest.findFirst({ where: { organizationId: K.orgId, name: 'Meera' } });
+    expect(row!.facilityId).toBe(K.mainFacilityId);
+
+    // Inside the clinic the hidden branch is still a normal branch.
+    expect((await K.admin.get('/api/facilities')).body).toHaveLength(2);
+  });
+
+  it('hiding every branch closes online booking', async () => {
+    const K = await signupClinic('Closed Clinic');
+    await K.admin.patch(`/api/facilities/${K.mainFacilityId}`).send({ onlineBooking: false });
+    const page = await pub().get(`/api/public/clinics/${K.slug}`);
+    expect(page.body.facilities).toHaveLength(0);
+    expect(page.body.bookingOpen).toBe(false);
+    const res = await pub().post(`/api/public/clinics/${K.slug}/booking-requests`).send({ name: 'Late', phone: '9833333333' });
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('BOOKING_CLOSED');
+
+    await K.admin.patch(`/api/facilities/${K.mainFacilityId}`).send({ onlineBooking: true });
+    expect((await pub().get(`/api/public/clinics/${K.slug}`)).body.bookingOpen).toBe(true);
+  });
+});

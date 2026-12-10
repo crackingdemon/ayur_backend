@@ -8,12 +8,21 @@ const audit_1 = require("../lib/audit");
 const errors_1 = require("../lib/errors");
 const http_1 = require("../lib/http");
 exports.REQUEST_STATUSES = ['New', 'Converted', 'Dismissed'];
-async function listBookingRequests(ctx, p, status) {
-    const and = [(0, context_1.facilityScope)(ctx)];
-    if (status)
-        and.push({ status });
-    const where = { AND: and };
-    const [data, total] = await Promise.all([
+/** Name (any part, any case) or phone digits. */
+function searchFilter(q) {
+    const digits = q.replace(/\D/g, '');
+    const or = [{ name: { contains: q, mode: 'insensitive' } }];
+    if (digits.length >= 3)
+        or.push({ phone: { contains: digits } });
+    return { OR: or };
+}
+async function listBookingRequests(ctx, p, status, q) {
+    const scope = (0, context_1.facilityScope)(ctx);
+    const base = [scope];
+    if (q)
+        base.push(searchFilter(q));
+    const where = { AND: status ? [...base, { status }] : base };
+    const [data, total, grouped] = await Promise.all([
         ctx.db.bookingRequest.findMany({
             where,
             ...(0, http_1.paginate)(p),
@@ -29,13 +38,15 @@ async function listBookingRequests(ctx, p, status) {
                 status: true,
                 visitId: true,
                 createdAt: true,
-                facility: { select: { id: true, name: true } },
+                facility: { select: { id: true, name: true, onlineSlotMinutes: true } },
                 visit: { select: { id: true, date: true, doctor: true, status: true } },
             },
         }),
         ctx.db.bookingRequest.count({ where }),
+        ctx.db.bookingRequest.groupBy({ by: ['status'], where: { AND: base }, _count: { _all: true } }),
     ]);
-    return { data, meta: (0, http_1.pageMeta)(p, total) };
+    const counts = Object.fromEntries(exports.REQUEST_STATUSES.map((st) => [st, grouped.find((g) => g.status === st)?._count._all ?? 0]));
+    return { data, meta: (0, http_1.pageMeta)(p, total), counts };
 }
 /** Dismiss a request or bring a dismissed one back. Conversion happens by booking it. */
 async function setBookingRequestStatus(ctx, id, status) {

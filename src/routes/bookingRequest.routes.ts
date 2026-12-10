@@ -39,6 +39,18 @@ const publicRoutes: RouteDef[] = [
     },
   },
   {
+    // Free slots of one branch on one day (branches with online booking hours).
+    method: 'get',
+    path: '/clinics/:slug/slots',
+    access: 'public',
+    before: [publicReadRateLimiter],
+    handler: async (req, res) => {
+      const slug = parse(slugSchema, req.params.slug);
+      const q = parse(slotsQuery, req.query);
+      res.json(await publicBooking.getPublicSlots(slug, q.facilityId, q.date));
+    },
+  },
+  {
     method: 'post',
     path: '/clinics/:slug/booking-requests',
     access: 'public',
@@ -51,7 +63,14 @@ const publicRoutes: RouteDef[] = [
   },
 ];
 
-const listQuery = paginationSchema.extend({ status: z.enum(bookingRequests.REQUEST_STATUSES).optional() });
+const listQuery = paginationSchema.extend({
+  status: z.enum(bookingRequests.REQUEST_STATUSES).optional(),
+  q: z.string().trim().max(100).optional(),
+});
+const slotsQuery = z.object({
+  date: z.string().refine(isDateString, 'Use YYYY-MM-DD'),
+  facilityId: idSchema.optional(),
+});
 const statusSchema = strictObject({ status: z.enum(['New', 'Dismissed']) });
 
 const staffRoutes: RouteDef[] = [
@@ -61,7 +80,7 @@ const staffRoutes: RouteDef[] = [
     access: { permission: 'booking-request:read' },
     handler: async (req, res) => {
       const q = parse(listQuery, req.query);
-      res.json(await bookingRequests.listBookingRequests(getCtx(req), q, q.status));
+      res.json(await bookingRequests.listBookingRequests(getCtx(req), q, q.status, q.q || undefined));
     },
   },
   {

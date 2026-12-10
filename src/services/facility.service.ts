@@ -9,6 +9,8 @@ export interface FacilityInput {
   type?: string;
   address?: string;
   phone?: string;
+  /** Listed on the public booking page. */
+  onlineBooking?: boolean;
 }
 
 /** Branches the caller may use (ADMIN: all branches of the clinic). */
@@ -33,6 +35,7 @@ export async function createFacility(ctx: RequestContext, data: FacilityInput) {
         type: data.type || 'CLINIC',
         address: data.address ?? null,
         phone: data.phone ?? null,
+        onlineBooking: data.onlineBooking ?? true,
       },
     });
     // Creator gets explicit access (matters if their role is later changed from ADMIN).
@@ -58,7 +61,7 @@ export async function updateFacility(ctx: RequestContext, facilityId: string, da
         entityType: 'Facility',
         entityId: facilityId,
         facilityId,
-        changes: diffFields(before as Record<string, unknown>, data as Record<string, unknown>, ['name', 'type', 'address', 'phone']),
+        changes: diffFields(before as Record<string, unknown>, data as Record<string, unknown>, ['name', 'type', 'address', 'phone', 'onlineBooking']),
       },
       tx,
     );

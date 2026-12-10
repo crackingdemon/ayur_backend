@@ -53,6 +53,7 @@ describe('static guarantees', () => {
       'post /api/auth/login',
       'post /api/auth/logout',
       'get /api/public/clinics/:slug',
+      'get /api/public/clinics/:slug/slots',
       'post /api/public/clinics/:slug/booking-requests',
     ]);
     const AUTHENTICATED_ONLY = new Set([

@@ -22,6 +22,7 @@ import { dashboardRoutes } from './routes/dashboard.routes';
 import { panchakarmaRoutes } from './routes/panchakarma.routes';
 import { bookingRequestRoutes, publicRoutesRouter } from './routes/bookingRequest.routes';
 import { auditRoutes } from './routes/audit.routes';
+import { onlineBookingRoutes } from './routes/onlineBooking.routes';
 
 export function createApp() {
   const app = express();
@@ -76,6 +77,7 @@ export function createApp() {
   app.use('/api/dashboard', dashboardRoutes);
   app.use('/api/panchakarma', panchakarmaRoutes);
   app.use('/api/booking-requests', bookingRequestRoutes);
+  app.use('/api/online-booking', onlineBookingRoutes);
   app.use('/api/public', publicRoutesRouter);
   app.use('/api/audit', auditRoutes);
 

@@ -53,14 +53,20 @@ model Organization {
 }
 
 model Facility {
-  id             String   @id @default(uuid())
-  organizationId String
-  name           String
-  type           String   @default("CLINIC")
-  address        String?
-  phone          String?
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  id                 String   @id @default(uuid())
+  organizationId     String
+  name               String
+  type               String   @default("CLINIC")
+  address            String?
+  phone              String?
+  /// Listed on the clinic's public booking page (patients can request this branch).
+  onlineBooking      Boolean  @default(true)
+  /// Length of one online booking slot, in minutes (used when online hours are set).
+  onlineSlotMinutes  Int      @default(30)
+  /// How many patients may hold the same online slot (e.g. 2 when two doctors see patients at once).
+  onlineSlotCapacity Int      @default(1)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
@@ -74,6 +80,8 @@ model Facility {
   panchakarma     PanchakarmaTreatment[]
   schedules       DoctorSchedule[]
   bookingRequests BookingRequest[]
+  onlineHours     OnlineBookingHours[]
+  onlineClosures  OnlineBookingClosure[]
 
   @@unique([id, organizationId])
   @@index([organizationId])
@@ -607,4 +615,37 @@ model BookingRequest {
 
   @@unique([visitId, organizationId])
   @@index([organizationId, status, createdAt])
+  @@index([organizationId, facilityId, preferredDate])
+}
+
+/// Weekly hours when a branch takes online booking requests (clinic time zone).
+/// No rows for a branch = patients may suggest any day and time.
+model OnlineBookingHours {
+  id             String   @id @default(uuid())
+  organizationId String
+  facilityId     String
+  dayOfWeek      Int // 0 = Sunday … 6 = Saturday
+  startMinute    Int // minutes after midnight
+  endMinute      Int
+  createdAt      DateTime @default(now())
+
+  facility Facility @relation(fields: [facilityId, organizationId], references: [id, organizationId], onDelete: Cascade)
+
+  @@index([organizationId, facilityId, dayOfWeek])
+}
+
+/// Dates a branch takes no online requests (holidays, retreats, leave). Both dates inclusive.
+model OnlineBookingClosure {
+  id             String   @id @default(uuid())
+  organizationId String
+  facilityId     String
+  startDate      String // YYYY-MM-DD
+  endDate        String // YYYY-MM-DD
+  reason         String?
+  createdById    String?
+  createdAt      DateTime @default(now())
+
+  facility Facility @relation(fields: [facilityId, organizationId], references: [id, organizationId], onDelete: Cascade)
+
+  @@index([organizationId, facilityId, endDate])
 }

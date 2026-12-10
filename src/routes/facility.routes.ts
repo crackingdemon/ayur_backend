@@ -9,6 +9,7 @@ const facilitySchema = strictObject({
   type: optionalText(40),
   address: optionalText(300),
   phone: optionalText(30),
+  onlineBooking: z.boolean().optional(),
 });
 
 const routes: RouteDef[] = [

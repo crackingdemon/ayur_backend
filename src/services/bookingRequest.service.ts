@@ -7,11 +7,20 @@ import { pageMeta, paginate, type Pagination } from '../lib/http';
 
 export const REQUEST_STATUSES = ['New', 'Converted', 'Dismissed'] as const;
 
-export async function listBookingRequests(ctx: RequestContext, p: Pagination, status?: string) {
-  const and: Prisma.BookingRequestWhereInput[] = [facilityScope(ctx) as Prisma.BookingRequestWhereInput];
-  if (status) and.push({ status });
-  const where: Prisma.BookingRequestWhereInput = { AND: and };
-  const [data, total] = await Promise.all([
+/** Name (any part, any case) or phone digits. */
+function searchFilter(q: string): Prisma.BookingRequestWhereInput {
+  const digits = q.replace(/\D/g, '');
+  const or: Prisma.BookingRequestWhereInput[] = [{ name: { contains: q, mode: 'insensitive' } }];
+  if (digits.length >= 3) or.push({ phone: { contains: digits } });
+  return { OR: or };
+}
+
+export async function listBookingRequests(ctx: RequestContext, p: Pagination, status?: string, q?: string) {
+  const scope = facilityScope(ctx) as Prisma.BookingRequestWhereInput;
+  const base: Prisma.BookingRequestWhereInput[] = [scope];
+  if (q) base.push(searchFilter(q));
+  const where: Prisma.BookingRequestWhereInput = { AND: status ? [...base, { status }] : base };
+  const [data, total, grouped] = await Promise.all([
     ctx.db.bookingRequest.findMany({
       where,
       ...paginate(p),
@@ -27,13 +36,15 @@ export async function listBookingRequests(ctx: RequestContext, p: Pagination, st
         status: true,
         visitId: true,
         createdAt: true,
-        facility: { select: { id: true, name: true } },
+        facility: { select: { id: true, name: true, onlineSlotMinutes: true } },
         visit: { select: { id: true, date: true, doctor: true, status: true } },
       },
     }),
     ctx.db.bookingRequest.count({ where }),
+    ctx.db.bookingRequest.groupBy({ by: ['status'], where: { AND: base }, _count: { _all: true } }),
   ]);
-  return { data, meta: pageMeta(p, total) };
+  const counts = Object.fromEntries(REQUEST_STATUSES.map((st) => [st, grouped.find((g) => g.status === st)?._count._all ?? 0]));
+  return { data, meta: pageMeta(p, total), counts };
 }
 
 /** Dismiss a request or bring a dismissed one back. Conversion happens by booking it. */

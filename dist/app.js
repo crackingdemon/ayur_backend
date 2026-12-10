@@ -28,6 +28,7 @@ const dashboard_routes_1 = require("./routes/dashboard.routes");
 const panchakarma_routes_1 = require("./routes/panchakarma.routes");
 const bookingRequest_routes_1 = require("./routes/bookingRequest.routes");
 const audit_routes_1 = require("./routes/audit.routes");
+const onlineBooking_routes_1 = require("./routes/onlineBooking.routes");
 function createApp() {
     const app = (0, express_1.default)();
     app.disable('x-powered-by');
@@ -73,6 +74,7 @@ function createApp() {
     app.use('/api/dashboard', dashboard_routes_1.dashboardRoutes);
     app.use('/api/panchakarma', panchakarma_routes_1.panchakarmaRoutes);
     app.use('/api/booking-requests', bookingRequest_routes_1.bookingRequestRoutes);
+    app.use('/api/online-booking', onlineBooking_routes_1.onlineBookingRoutes);
     app.use('/api/public', bookingRequest_routes_1.publicRoutesRouter);
     app.use('/api/audit', audit_routes_1.auditRoutes);
     app.use('/api', (_req, _res, next) => next(new errors_1.NotFoundError('Endpoint')));

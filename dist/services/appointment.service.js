@@ -11,6 +11,7 @@ const errors_1 = require("../lib/errors");
 const http_1 = require("../lib/http");
 const time_1 = require("../lib/time");
 const doctorAssignment_service_1 = require("./doctorAssignment.service");
+const onlineBooking_service_1 = require("./onlineBooking.service");
 const visit_rules_1 = require("./visit.rules");
 const patientSummary = { select: { id: true, name: true, age: true, gender: true, phone: true } };
 function resolveFacility(ctx, requested) {
@@ -63,6 +64,8 @@ async function bookAppointment(ctx, input) {
             durationMinutes: input.duration,
             force: input.force,
         });
+        // Queue with online requests for this branch-day, so the public page never hands out a place taken here.
+        await tx.$executeRaw `SELECT pg_advisory_xact_lock(hashtext(${(0, onlineBooking_service_1.slotLockKey)(ctx.organizationId, facilityId, input.date)}))`;
         const visit = await tx.visit.create({
             data: {
                 organizationId: ctx.organizationId,

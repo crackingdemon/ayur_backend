@@ -44,6 +44,7 @@ const facilitySchema = (0, http_1.strictObject)({
     type: (0, http_1.optionalText)(40),
     address: (0, http_1.optionalText)(300),
     phone: (0, http_1.optionalText)(30),
+    onlineBooking: zod_1.z.boolean().optional(),
 });
 const routes = [
     {
