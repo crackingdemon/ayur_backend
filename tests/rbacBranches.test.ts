@@ -38,6 +38,10 @@ describe('role permissions (default deny)', () => {
   add('create invoice', 'post', '/api/billing/patients/x/invoice', {}, { ADMIN: true, DOCTOR: false, RECEPTIONIST: true, PHARMACIST: true });
   add('booking inbox', 'get', '/api/booking-requests', undefined, { ADMIN: true, DOCTOR: true, RECEPTIONIST: true, PHARMACIST: false });
   add('panchakarma write', 'post', '/api/panchakarma', {}, { ADMIN: true, DOCTOR: true, RECEPTIONIST: false, PHARMACIST: false });
+  add('panchakarma packages', 'post', '/api/panchakarma/packages', {}, { ADMIN: true, DOCTOR: false, RECEPTIONIST: false, PHARMACIST: false });
+  add('panchakarma track', 'post', '/api/panchakarma/x/start', {}, { ADMIN: true, DOCTOR: true, RECEPTIONIST: true, PHARMACIST: false });
+  add('panchakarma bill', 'post', '/api/panchakarma/x/invoice', {}, { ADMIN: true, DOCTOR: false, RECEPTIONIST: true, PHARMACIST: true });
+  add('reschedule', 'put', '/api/appointments/x/schedule', {}, { ADMIN: true, DOCTOR: true, RECEPTIONIST: true, PHARMACIST: false });
 
   it('permission matrix', async () => {
     const agents: Record<string, Staff['agent']> = { ADMIN: C.admin, DOCTOR: doc.agent, RECEPTIONIST: rec.agent, PHARMACIST: pharm.agent };

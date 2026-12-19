@@ -12,6 +12,8 @@ exports.REQUEST_STATUSES = ['New', 'Converted', 'Dismissed'];
 function searchFilter(q) {
     const digits = q.replace(/\D/g, '');
     const or = [{ name: { contains: q, mode: 'insensitive' } }];
+    if (q.includes('@'))
+        or.push({ email: { contains: q.toLowerCase() } });
     if (digits.length >= 3)
         or.push({ phone: { contains: digits } });
     return { OR: or };
@@ -32,6 +34,9 @@ async function listBookingRequests(ctx, p, status, q) {
                 facilityId: true,
                 name: true,
                 phone: true,
+                email: true,
+                age: true,
+                gender: true,
                 preferredDate: true,
                 preferredTime: true,
                 message: true,

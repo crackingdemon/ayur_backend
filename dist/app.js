@@ -21,6 +21,7 @@ const user_routes_1 = require("./routes/user.routes");
 const patient_routes_1 = require("./routes/patient.routes");
 const appointment_routes_1 = require("./routes/appointment.routes");
 const prescription_routes_1 = require("./routes/prescription.routes");
+const prescriptionTemplate_routes_1 = require("./routes/prescriptionTemplate.routes");
 const billing_routes_1 = require("./routes/billing.routes");
 const inventory_routes_1 = require("./routes/inventory.routes");
 const finance_routes_1 = require("./routes/finance.routes");
@@ -68,6 +69,7 @@ function createApp() {
     app.use('/api/patients', patient_routes_1.patientRoutes);
     app.use('/api/appointments', appointment_routes_1.appointmentRoutes);
     app.use('/api/prescriptions', prescription_routes_1.prescriptionRoutes);
+    app.use('/api/prescription-templates', prescriptionTemplate_routes_1.prescriptionTemplateRoutes);
     app.use('/api/billing', billing_routes_1.billingRoutes);
     app.use('/api/inventory', inventory_routes_1.inventoryRoutes);
     app.use('/api/finance', finance_routes_1.financeRoutes);

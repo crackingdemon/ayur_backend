@@ -45,6 +45,7 @@ function shapeMember(
     registrationNumber: string | null;
     specialization: string | null;
     consultationFee: unknown;
+    meetingLink: string | null;
     user: { name: string; email: string };
   },
   facilityIds: string[],
@@ -59,6 +60,7 @@ function shapeMember(
     registrationNumber: m.registrationNumber,
     specialization: m.specialization,
     consultationFee: m.consultationFee,
+    meetingLink: m.meetingLink,
     allFacilities: m.role === 'ADMIN',
     facilityAccess: facilityIds.map((facilityId) => ({ facilityId })),
   };
@@ -168,6 +170,7 @@ export interface UpdateStaffInput {
   registrationNumber?: string | null;
   specialization?: string | null;
   consultationFee?: number | null;
+  meetingLink?: string | null;
 }
 
 export async function updateStaff(ctx: RequestContext, userId: string, input: UpdateStaffInput) {
@@ -199,6 +202,7 @@ export async function updateStaff(ctx: RequestContext, userId: string, input: Up
     ...(input.consultationFee !== undefined && {
       consultationFee: input.consultationFee === null ? null : paiseToDecimalString(toPaise(input.consultationFee)),
     }),
+    ...(input.meetingLink !== undefined && { meetingLink: input.meetingLink }),
   };
 
   const updated = await ctx.db.$transaction(async (tx) => {
@@ -220,6 +224,7 @@ export async function updateStaff(ctx: RequestContext, userId: string, input: Up
           'registrationNumber',
           'specialization',
           'consultationFee',
+          'meetingLink',
         ]),
       },
       tx,

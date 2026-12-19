@@ -28,20 +28,39 @@ describe('public booking page → staff inbox → appointment', () => {
     expect((await pub().get('/api/public/clinics/..%2F..%2Fetc')).status).toBe(400);
   });
 
+  it('collects age (required) and gender (optional) and shows them to staff', async () => {
+    const url = `/api/public/clinics/${C.slug}/booking-requests`;
+    const noAge = await pub().post(url).send({ name: 'Ageless', phone: '9811122233' });
+    expect(noAge.status).toBe(400);
+    expect(noAge.body.error).toMatch(/age/i);
+    for (const age of [-1, 121, 30.5, '30']) {
+      expect((await pub().post(url).send({ name: 'Bad Age', phone: '9811122233', age })).status, String(age)).toBe(400);
+    }
+    expect((await pub().post(url).send({ name: 'Bad Gender', phone: '9811122233', age: 30, gender: 'M' })).status).toBe(400);
+    expect((await pub().post(url).send({ name: 'Baby Ravi', phone: '9811122234', age: 0, gender: 'Male' })).status).toBe(202);
+    expect((await pub().post(url).send({ name: 'Gita Rao', phone: '9811122235', age: 67 })).status).toBe(202);
+    const list = await rec.agent.get('/api/booking-requests?status=New&limit=50');
+    const baby = list.body.data.find((r: { name: string }) => r.name === 'Baby Ravi');
+    const gita = list.body.data.find((r: { name: string }) => r.name === 'Gita Rao');
+    expect(baby).toMatchObject({ age: 0, gender: 'Male' });
+    expect(gita).toMatchObject({ age: 67, gender: null });
+    await prisma.bookingRequest.deleteMany({ where: { organizationId: C.orgId } });
+  });
+
   it('accepts a request; validates date and phone; honeypot is silently dropped', async () => {
     const url = `/api/public/clinics/${C.slug}/booking-requests`;
-    const ok = await pub().post(url).send({ name: 'Asha', phone: '+91 98765-43210', preferredDate: day(2), preferredTime: '10:30' });
+    const ok = await pub().post(url).send({ name: 'Asha', phone: '+91 98765-43210', age: 30, preferredDate: day(2), preferredTime: '10:30' });
     expect(ok.status).toBe(202);
-    expect((await pub().post(url).send({ name: 'Old', phone: '9876543210', preferredDate: day(-1) })).body.code).toBe('DATE_IN_PAST');
-    expect((await pub().post(url).send({ name: 'Bad', phone: 'call me' })).status).toBe(400);
-    expect((await pub().post(url).send({ name: 'X', phone: '9876543210', organizationId: C.orgId })).status).toBe(400);
+    expect((await pub().post(url).send({ name: 'Old', phone: '9876543210', age: 30, preferredDate: day(-1) })).body.code).toBe('DATE_IN_PAST');
+    expect((await pub().post(url).send({ name: 'Bad', phone: 'call me', age: 30 })).status).toBe(400);
+    expect((await pub().post(url).send({ name: 'X', phone: '9876543210', age: 30, organizationId: C.orgId })).status).toBe(400);
 
-    const bot = await pub().post(url).send({ name: 'Bot', phone: '9000000001', website: 'http://spam.example' });
+    const bot = await pub().post(url).send({ name: 'Bot', phone: '9000000001', age: 30, website: 'http://spam.example' });
     expect(bot.status).toBe(202);
     expect(await prisma.bookingRequest.count({ where: { name: 'Bot' } })).toBe(0);
 
     // resubmitting the same request does not create duplicates
-    await pub().post(url).send({ name: 'Asha', phone: '+91 98765-43210', preferredDate: day(2), preferredTime: '10:30' });
+    await pub().post(url).send({ name: 'Asha', phone: '+91 98765-43210', age: 30, preferredDate: day(2), preferredTime: '10:30' });
     expect(await prisma.bookingRequest.count({ where: { organizationId: C.orgId, phone: '+919876543210' } })).toBe(1);
   });
 
@@ -109,12 +128,12 @@ describe('branches on the public booking page', () => {
     expect(page.body.facilities.map((f: { id: string }) => f.id)).toEqual([K.mainFacilityId]);
     expect(JSON.stringify(page.body)).not.toContain('onlineBooking');
 
-    const blocked = await pub().post(url).send({ name: 'Ravi', phone: '9811111111', facilityId: second.body.id });
+    const blocked = await pub().post(url).send({ name: 'Ravi', phone: '9811111111', age: 30, facilityId: second.body.id });
     expect(blocked.status).toBe(400);
     expect(blocked.body.code).toBe('UNKNOWN_BRANCH');
     expect(await prisma.bookingRequest.count({ where: { organizationId: K.orgId, name: 'Ravi' } })).toBe(0);
 
-    expect((await pub().post(url).send({ name: 'Meera', phone: '9822222222' })).status).toBe(202);
+    expect((await pub().post(url).send({ name: 'Meera', phone: '9822222222', age: 30 })).status).toBe(202);
     const row = await prisma.bookingRequest.findFirst({ where: { organizationId: K.orgId, name: 'Meera' } });
     expect(row!.facilityId).toBe(K.mainFacilityId);
 
@@ -128,7 +147,7 @@ describe('branches on the public booking page', () => {
     const page = await pub().get(`/api/public/clinics/${K.slug}`);
     expect(page.body.facilities).toHaveLength(0);
     expect(page.body.bookingOpen).toBe(false);
-    const res = await pub().post(`/api/public/clinics/${K.slug}/booking-requests`).send({ name: 'Late', phone: '9833333333' });
+    const res = await pub().post(`/api/public/clinics/${K.slug}/booking-requests`).send({ name: 'Late', phone: '9833333333', age: 30 });
     expect(res.status).toBe(400);
     expect(res.body.code).toBe('BOOKING_CLOSED');
 

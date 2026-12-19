@@ -115,6 +115,26 @@ After 2+ weeks without problems, the old copy can be retired (only with the owne
 `DROP DATABASE vaidyaos_prod; DROP ROLE vaidya_user;` on the shared Postgres, and remove
 `extra_hosts` from the compose file.
 
+## Patient emails (optional)
+
+Appointment emails go out through ZeptoMail (Zoho), and only for the clinics listed in
+`MAIL_ORG_IDS`. Add to the backend `.env` (real values only on the server, never committed):
+
+```
+ZEPTOMAIL_TOKEN='<Send Mail token of the ZeptoMail Mail Agent>'
+MAIL_FROM=<sender address verified in that Mail Agent>
+MAIL_REPLY_TO=<clinic inbox>        # optional: where patients' replies go
+MAIL_CC=<clinic inbox>              # optional, comma-separated: a copy of every email
+MAIL_ORG_IDS=<organization id>      # comma-separated
+```
+
+Optional: `MAIL_FROM_NAME` (default: the clinic's name), `ZEPTOMAIL_API_URL` (default
+`https://api.zeptomail.in/v1.1/email`). After `docker compose up -d backend` the log says
+`Patient emails: on`. A clinic admin then switches emails on and pastes the meeting link in
+Settings → Patient emails, where "Send test" checks the whole path. Emails wait in the
+`EmailOutbox` table and are retried for a while if ZeptoMail is unreachable; Settings shows the
+recent ones and their status.
+
 ## Backups and restore
 
 Nightly dump: `/srv/vaidyaos/backups/daily/vaidyaos-<UTC time>.dump` (14 days, verified readable).

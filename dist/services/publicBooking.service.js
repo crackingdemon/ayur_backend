@@ -1,10 +1,12 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.GENDERS = void 0;
 exports.getPublicClinic = getPublicClinic;
 exports.getPublicSlots = getPublicSlots;
 exports.createBookingRequest = createBookingRequest;
 const prisma_1 = require("../lib/prisma");
 const errors_1 = require("../lib/errors");
+const mail_1 = require("../lib/mail");
 const time_1 = require("../lib/time");
 const onlineBooking_service_1 = require("./onlineBooking.service");
 /**
@@ -27,13 +29,16 @@ async function clinicBySlug(slug) {
             address: true,
             slug: true,
             timezone: true,
+            emailPatients: true,
             facilities: { select: { id: true, name: true, address: true, phone: true, onlineBooking: true }, orderBy: { createdAt: 'asc' } },
         },
     });
     if (!org)
         throw new errors_1.NotFoundError('Clinic');
     const listed = org.facilities.filter((f) => f.onlineBooking);
-    return { org, listed, bookingOpen: org.facilities.length === 0 || listed.length > 0 };
+    // Clinics that email patients ask for an address: that is how the confirmation (and meeting link) reaches them.
+    const emailRequired = org.emailPatients && (0, mail_1.mailAvailableFor)(org.id);
+    return { org, listed, bookingOpen: org.facilities.length === 0 || listed.length > 0, emailRequired };
 }
 const NO_RULES = { slotMinutes: 30, capacity: 1, hours: [], closures: [] };
 /** Online booking rules of the listed branches (base client: organizationId always explicit). */
@@ -93,7 +98,7 @@ function resolveBranch(listed, rules, facilityId) {
     return { facilityId: null, rules: NO_RULES };
 }
 async function getPublicClinic(slug) {
-    const { org, listed, bookingOpen } = await clinicBySlug(slug);
+    const { org, listed, bookingOpen, emailRequired } = await clinicBySlug(slug);
     const now = (0, onlineBooking_service_1.clinicNow)(org.timezone);
     const rules = await loadRules(org.id, listed.map((f) => f.id), now.today);
     const lastDate = (0, time_1.addDays)(now.today, onlineBooking_service_1.MAX_DAYS_AHEAD);
@@ -105,6 +110,7 @@ async function getPublicClinic(slug) {
         slug: org.slug,
         timezone: org.timezone,
         bookingOpen,
+        emailRequired,
         today: now.today,
         lastDate,
         facilities: listed.map((f) => {
@@ -139,15 +145,19 @@ async function getPublicSlots(slug, facilityId, date) {
     const busy = await loadBusy(prisma_1.prisma, org.id, [branch.facilityId], date, date, org.timezone);
     return { date, fixedHours: true, slots: (0, onlineBooking_service_1.slotsOn)(branch.rules, date, now, busy.get(branch.facilityId)?.get(date)) };
 }
+exports.GENDERS = ['Male', 'Female', 'Other'];
 const MAX_OPEN_PER_PHONE = 3;
 async function createBookingRequest(slug, input, ip) {
-    const { org, listed, bookingOpen } = await clinicBySlug(slug);
+    const { org, listed, bookingOpen, emailRequired } = await clinicBySlug(slug);
     const received = { ok: true, message: 'Request received. The clinic will contact you to confirm a time.' };
     // Bots fill every field; answer exactly like a success so they learn nothing.
     if (input.website)
         return received;
     if (!bookingOpen) {
         throw new errors_1.BadRequestError('This clinic is not taking online requests right now. Please call the clinic.', 'BOOKING_CLOSED');
+    }
+    if (emailRequired && !input.email) {
+        throw new errors_1.BadRequestError('Please enter your email address. Your confirmation is sent there.', 'EMAIL_REQUIRED');
     }
     const now = (0, onlineBooking_service_1.clinicNow)(org.timezone);
     if (input.preferredDate) {
@@ -201,6 +211,9 @@ async function createBookingRequest(slug, input, ip) {
                 facilityId: branch.facilityId,
                 name: input.name,
                 phone: input.phone,
+                email: input.email ?? null,
+                age: input.age,
+                gender: input.gender ?? null,
                 preferredDate: input.preferredDate ?? null,
                 preferredTime: input.preferredTime ?? null,
                 message: input.message ?? null,

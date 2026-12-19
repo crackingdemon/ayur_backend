@@ -1,6 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import type { RequestContext } from '../auth/context';
-import { canAccessFacility, facilityScope } from '../auth/context';
+import { assertPermission, canAccessFacility, facilityScope } from '../auth/context';
 import type { TenantTx } from '../lib/tenantDb';
 import { audit, diffFields } from '../lib/audit';
 import { BadRequestError, ConflictError, NotFoundError } from '../lib/errors';
@@ -8,6 +8,9 @@ import { pageMeta, paginate, type Pagination } from '../lib/http';
 import { paiseToDecimalString, toPaise } from '../lib/money';
 import { assertAssignedOrAdmin, assertClinicallyWritable, loadVisit } from './visit.rules';
 import { insertInvoice, priceLine, type PricedLine } from './billing.service';
+import { createTreatmentInTx, type CreateTreatmentInput } from './panchakarma.service';
+import { DIAGNOSIS_FIELDS } from './patient.service';
+import { normalizeCode } from './patientCode.service';
 
 export const PRESCRIPTION_FIELDS = ['pathya', 'apathya', 'vihara', 'notes', 'followUpDate'] as const;
 
@@ -30,6 +33,10 @@ export interface SavePrescriptionInput {
   notes?: string;
   followUpDate?: Date | null;
   items: PrescriptionItemInput[];
+  /** Saved to the visit's diagnosis in the same transaction (needs emr:write). */
+  diagnosis?: { provisional?: string | null; ayurvedicDiagnosis?: string | null };
+  /** A Panchakarma course ordered with this prescription, created in the same transaction (needs panchakarma:write). */
+  panchakarma?: Omit<CreateTreatmentInput, 'patientId' | 'visitId'>;
 }
 
 const fullInclude = {
@@ -57,7 +64,15 @@ function summarizeItems(items: { inventoryId: string | null; customMedicineName:
   return items.map((i) => ({ inventoryId: i.inventoryId, name: i.customMedicineName, quantity: i.quantity, dosage: i.dosage }));
 }
 
+/**
+ * Saves the prescription of a visit — and, in the SAME transaction, the visit's
+ * diagnosis and a Panchakarma course if the doctor ordered one. Either all of
+ * it is saved or none of it, so a failure can never leave a prescription
+ * without its course (or a course without its prescription).
+ */
 export async function savePrescription(ctx: RequestContext, visitId: string, input: SavePrescriptionInput) {
+  if (input.diagnosis) assertPermission(ctx, 'emr:write');
+  if (input.panchakarma) assertPermission(ctx, 'panchakarma:write');
   return ctx.db.$transaction(async (tx) => {
     const visit = await loadVisit(ctx, tx, visitId);
     assertClinicallyWritable(visit);
@@ -151,8 +166,41 @@ export async function savePrescription(ctx: RequestContext, visitId: string, inp
       tx,
     );
 
-    return tx.prescription.findUnique({ where: { id: prescription.id }, include: fullInclude });
+    if (input.diagnosis) {
+      const data = Object.fromEntries(Object.entries(input.diagnosis).filter(([, v]) => v !== undefined)) as Record<string, string | null>;
+      if (Object.keys(data).length) {
+        const before = await tx.diagnosis.findUnique({ where: { visitId } });
+        await tx.diagnosis.upsert({
+          where: { visitId },
+          create: { ...data, visitId, organizationId: ctx.organizationId },
+          update: data,
+        });
+        const changes = diffFields(before as Record<string, unknown> | null, data, DIAGNOSIS_FIELDS);
+        if (changes) {
+          await audit(ctx, { action: `diagnosis.${before ? 'update' : 'create'}`, entityType: 'diagnosis', entityId: visitId, facilityId: visit.facilityId, changes }, tx);
+        }
+      }
+    }
+
+    const createdTreatment = input.panchakarma
+      ? await createTreatmentInTx(ctx, tx, { ...input.panchakarma, patientId: visit.patientId, visitId })
+      : null;
+
+    const saved = await tx.prescription.findUnique({ where: { id: prescription.id }, include: fullInclude });
+    return { ...saved!, createdTreatment };
   });
+}
+
+/** The patient's most recent prescription from an EARLIER visit (to copy into this one), or null. */
+export async function getPreviousPrescription(ctx: RequestContext, visitId: string) {
+  const visit = await loadVisit(ctx, ctx.db, visitId);
+  const previous = await ctx.db.prescription.findFirst({
+    where: { AND: [facilityScope(ctx) as Prisma.PrescriptionWhereInput, { patientId: visit.patientId, visitId: { not: visitId }, visit: { date: { lt: visit.date } } }] },
+    orderBy: { visit: { date: 'desc' } },
+    include: { ...fullInclude, visit: { select: { id: true, date: true, doctor: true } } },
+  });
+  if (previous) await audit(ctx, { action: 'prescription.view', entityType: 'Prescription', entityId: previous.id, facilityId: previous.facilityId, metadata: { copyInto: visitId } });
+  return { prescription: previous };
 }
 
 export async function getPrescriptionForVisit(ctx: RequestContext, visitId: string) {
@@ -163,9 +211,26 @@ export async function getPrescriptionForVisit(ctx: RequestContext, visitId: stri
   return prescription;
 }
 
+/** "mai20260012" → "MAI-2026-0012"; null when the text is not a patient ID without dashes. */
+function dashedCode(search: string): string | null {
+  const m = normalizeCode(search).match(/^([A-Z][A-Z0-9]{1,4}?)(\d{4})(\d{4,})$/);
+  return m && /^[A-Za-z0-9]+$/.test(search.trim()) ? `${m[1]}-${m[2]}-${m[3]}` : null;
+}
+
 export async function listPrescriptions(ctx: RequestContext, p: Pagination, search?: string, status?: string) {
   const and: Prisma.PrescriptionWhereInput[] = [facilityScope(ctx) as Prisma.PrescriptionWhereInput];
-  if (search) and.push({ patient: { name: { contains: search, mode: 'insensitive' } } });
+  if (search) {
+    and.push({
+      patient: {
+        OR: [
+          { name: { contains: search, mode: 'insensitive' } },
+          // Patient IDs ("MAI-2026-0012", "mai20260012"); a digit is required so "Mai" is only a name search.
+          ...(/\d/.test(search) ? [{ patientCode: { contains: search.trim(), mode: 'insensitive' as const } }] : []),
+          ...(dashedCode(search) ? [{ patientCode: { contains: dashedCode(search)!, mode: 'insensitive' as const } }] : []),
+        ],
+      },
+    });
+  }
   if (status) and.push({ status });
   const where: Prisma.PrescriptionWhereInput = { AND: and };
   const [data, total] = await Promise.all([
@@ -175,7 +240,7 @@ export async function listPrescriptions(ctx: RequestContext, p: Pagination, sear
       orderBy: { createdAt: 'desc' },
       include: {
         // Only what the pharmacy list needs — not the patient's medical history.
-        visit: { select: { id: true, date: true, doctor: true, doctorId: true, status: true, patient: { select: { id: true, name: true, phone: true, age: true, gender: true } } } },
+        visit: { select: { id: true, date: true, doctor: true, doctorId: true, status: true, patient: { select: { id: true, patientCode: true, name: true, phone: true, age: true, gender: true } } } },
         ...fullInclude,
       },
     }),

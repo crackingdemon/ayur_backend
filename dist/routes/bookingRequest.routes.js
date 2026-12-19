@@ -55,6 +55,9 @@ const publicRequestSchema = (0, http_1.strictObject)({
         .string()
         .trim()
         .regex(/^\+?[0-9][0-9\s-]{6,18}[0-9]$/, 'Enter a valid phone number'),
+    email: (0, http_1.optionalEmail)(),
+    age: zod_1.z.number({ error: 'Please enter your age' }).int('Age must be a whole number').min(0, 'Enter a valid age').max(120, 'Enter a valid age'),
+    gender: zod_1.z.enum(publicBooking.GENDERS).optional(),
     preferredDate: zod_1.z.string().refine(time_1.isDateString, 'Use YYYY-MM-DD').optional(),
     preferredTime: zod_1.z.string().refine(time_1.isTimeString, 'Use HH:mm').optional(),
     message: (0, http_1.optionalText)(1000),

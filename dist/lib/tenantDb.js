@@ -40,6 +40,14 @@ const TENANT_MODELS = new Set([
     'InventoryTransaction',
     'PanchakarmaTreatment',
     'PanchakarmaDay',
+    'TreatmentPackage',
+    'TreatmentPackageDay',
+    'TreatmentPackageSession',
+    'PanchakarmaSession',
+    'Therapy',
+    'Therapist',
+    'TherapyRoom',
+    'PrescriptionTemplate',
     'DoctorSchedule',
     'DoctorLeave',
     'AuditLog',
@@ -47,6 +55,7 @@ const TENANT_MODELS = new Set([
     'BookingRequest',
     'OnlineBookingHours',
     'OnlineBookingClosure',
+    'EmailOutbox',
 ]);
 const WHERE_OPERATIONS = new Set([
     'findUnique',

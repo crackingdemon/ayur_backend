@@ -61,6 +61,8 @@ const updateStaffSchema = (0, http_1.strictObject)({
     registrationNumber: zod_1.z.string().trim().max(60).nullable().optional(),
     specialization: zod_1.z.string().trim().max(120).nullable().optional(),
     consultationFee: money_1.rupeesSchema.nullable().optional(),
+    /** This Vaidya's own video room for online consultations; null = use the clinic's. */
+    meetingLink: (0, http_1.meetingLinkSchema)().optional(),
 });
 const time = zod_1.z.string().refine((v) => (0, time_1.isTimeString)(v) || v === '24:00', 'Time must be HH:mm');
 const scheduleSchema = (0, http_1.strictObject)({

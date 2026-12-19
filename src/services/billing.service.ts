@@ -107,6 +107,7 @@ export async function insertInvoice(
           invoiceNumber,
           patientId: input.patientId,
           prescriptionId: input.prescriptionId ?? null,
+          panchakarmaId: input.panchakarmaId ?? null,
           subTotal: paiseToRupees(subTotal),
           discount: paiseToRupees(discount),
           total: paiseToRupees(total),

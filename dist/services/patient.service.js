@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.DIAGNOSIS_FIELDS = exports.AYURVEDIC_EMR_FIELDS = exports.MODERN_EMR_FIELDS = exports.PATIENT_FIELDS = void 0;
 exports.listPatients = listPatients;
 exports.getPatient = getPatient;
+exports.registrationFacility = registrationFacility;
 exports.createPatient = createPatient;
 exports.updatePatient = updatePatient;
 exports.upsertClinicalRecord = upsertClinicalRecord;
@@ -10,6 +11,7 @@ exports.getPatientHistory = getPatientHistory;
 const context_1 = require("../auth/context");
 const audit_1 = require("../lib/audit");
 const errors_1 = require("../lib/errors");
+const patientCode_service_1 = require("./patientCode.service");
 const http_1 = require("../lib/http");
 const visit_rules_1 = require("./visit.rules");
 exports.PATIENT_FIELDS = [
@@ -17,6 +19,7 @@ exports.PATIENT_FIELDS = [
     'age',
     'gender',
     'phone',
+    'email',
     'bloodGroup',
     'allergies',
     'pastHistory',
@@ -31,6 +34,30 @@ async function listPatients(ctx, p, search) {
             { name: { contains: search, mode: 'insensitive' } },
             { phone: { contains: search } },
         ];
+        // Raw SQL is not tenant-scoped by the client extension: these filter the clinic explicitly.
+        // "98765 43210", "+91-9876543210" and "9876543210" are the same number: match on digits only.
+        const digits = search.replace(/\D/g, '');
+        if (digits.length >= 4 && /^[\d\s()+.-]+$/.test(search)) {
+            const rows = await ctx.db.$queryRaw `
+        SELECT id FROM "Patient"
+        WHERE "organizationId" = ${ctx.organizationId} AND "deletedAt" IS NULL
+          AND regexp_replace(phone, '[^0-9]', '', 'g') LIKE ${'%' + digits + '%'}
+        LIMIT 200`;
+            if (rows.length > 0)
+                where.OR.push({ id: { in: rows.map((r) => r.id) } });
+        }
+        // Patient IDs typed any way: "MAI-2026-0012", "mai20260012", "MAI 2026 12"… A digit is required so a
+        // name search like "Mai" does not list every patient of the MAI branch.
+        const code = (0, patientCode_service_1.normalizeCode)(search);
+        if (code.length >= 3 && /\d/.test(code) && /^[A-Za-z0-9\s/-]+$/.test(search.trim())) {
+            const rows = await ctx.db.$queryRaw `
+        SELECT id FROM "Patient"
+        WHERE "organizationId" = ${ctx.organizationId} AND "deletedAt" IS NULL
+          AND regexp_replace("patientCode", '[^A-Z0-9]', '', 'g') LIKE ${'%' + code + '%'}
+        LIMIT 200`;
+            if (rows.length > 0)
+                where.OR.push({ id: { in: rows.map((r) => r.id) } });
+        }
     }
     const [data, total] = await Promise.all([
         ctx.db.patient.findMany({
@@ -62,10 +89,42 @@ async function getPatient(ctx, id) {
     await (0, audit_1.audit)(ctx, { action: 'patient.view', entityType: 'Patient', entityId: id, metadata: { withEmr } });
     return patient;
 }
-async function createPatient(ctx, data) {
+/**
+ * The branch a new patient registers at (its code goes into their ID): the one asked for, else the
+ * branch the user is working in, else their main branch, else the clinic's first branch they can use.
+ */
+async function registrationFacility(ctx, requested) {
+    if (requested) {
+        if (!(0, context_1.canAccessFacility)(ctx, requested))
+            throw new errors_1.ForbiddenError('You do not have access to that branch.', 'FACILITY_FORBIDDEN');
+        return requested;
+    }
+    if (ctx.facilityId)
+        return ctx.facilityId;
+    if (ctx.accessibleFacilityIds.length === 1)
+        return ctx.accessibleFacilityIds[0];
+    const primary = await ctx.db.userFacilityAccess.findFirst({
+        where: { userId: ctx.userId, isPrimary: true, facilityId: { in: ctx.accessibleFacilityIds } },
+        select: { facilityId: true },
+    });
+    if (primary)
+        return primary.facilityId;
+    const first = await ctx.db.facility.findFirst({
+        where: { id: { in: ctx.accessibleFacilityIds } },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        select: { id: true },
+    });
+    if (!first)
+        throw new errors_1.BadRequestError('Choose the branch the patient is registering at.', 'BRANCH_REQUIRED');
+    return first.id;
+}
+async function createPatient(ctx, input) {
+    const { facilityId: requested, ...data } = input;
+    const facilityId = await registrationFacility(ctx, requested);
     return ctx.db.$transaction(async (tx) => {
-        const patient = await tx.patient.create({ data: { ...data, organizationId: ctx.organizationId } });
-        await (0, audit_1.audit)(ctx, { action: 'patient.create', entityType: 'Patient', entityId: patient.id }, tx);
+        const id = await (0, patientCode_service_1.allocatePatientCode)(tx, { organizationId: ctx.organizationId, timeZone: ctx.timezone, facilityId });
+        const patient = await tx.patient.create({ data: { ...data, ...id, organizationId: ctx.organizationId } });
+        await (0, audit_1.audit)(ctx, { action: 'patient.create', entityType: 'Patient', entityId: patient.id, facilityId, metadata: { patientCode: patient.patientCode } }, tx);
         return patient;
     });
 }

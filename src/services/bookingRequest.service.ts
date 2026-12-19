@@ -11,6 +11,7 @@ export const REQUEST_STATUSES = ['New', 'Converted', 'Dismissed'] as const;
 function searchFilter(q: string): Prisma.BookingRequestWhereInput {
   const digits = q.replace(/\D/g, '');
   const or: Prisma.BookingRequestWhereInput[] = [{ name: { contains: q, mode: 'insensitive' } }];
+  if (q.includes('@')) or.push({ email: { contains: q.toLowerCase() } });
   if (digits.length >= 3) or.push({ phone: { contains: digits } });
   return { OR: or };
 }
@@ -30,6 +31,9 @@ export async function listBookingRequests(ctx: RequestContext, p: Pagination, st
         facilityId: true,
         name: true,
         phone: true,
+        email: true,
+        age: true,
+        gender: true,
         preferredDate: true,
         preferredTime: true,
         message: true,

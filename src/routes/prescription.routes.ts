@@ -1,10 +1,11 @@
 import { z } from 'zod';
 import { buildRouter, type RouteDef } from './registry';
 import { getCtx } from '../auth/context';
-import { idSchema, optionalText, paginationSchema, parse, requiredText, strictObject } from '../lib/http';
+import { clearableText, idSchema, optionalText, paginationSchema, parse, requiredText, strictObject } from '../lib/http';
 import { rupeesSchema } from '../lib/money';
 import { isDateString } from '../lib/time';
 import * as prescriptionService from '../services/prescription.service';
+import { MAX_DAYS, MAX_SESSIONS_PER_DAY } from '../services/panchakarma.service';
 
 /** '' / null / undefined → undefined, so "no inventory item" has one spelling. */
 const optionalId = z
@@ -43,6 +44,36 @@ const followUpDateSchema = z
     return d;
   });
 
+const dayNumber = z.number().int().min(1).max(MAX_DAYS);
+const courseSchema = strictObject({
+  facilityId: idSchema.optional(),
+  packageId: idSchema.optional(),
+  name: optionalText(200),
+  startDate: z.string().refine(isDateString, 'Use YYYY-MM-DD').optional(),
+  totalDays: dayNumber.optional(),
+  price: rupeesSchema.nullable().optional(),
+  days: z
+    .array(
+      strictObject({
+        dayNumber,
+        plan: z.string().max(2000).nullable().optional(),
+        sessions: z
+          .array(
+            strictObject({
+              therapyId: idSchema.optional(),
+              name: optionalText(120),
+              durationMinutes: z.number().int().min(5).max(480).optional(),
+              material: clearableText(300),
+            }),
+          )
+          .max(MAX_SESSIONS_PER_DAY)
+          .optional(),
+      }),
+    )
+    .max(MAX_DAYS)
+    .optional(),
+});
+
 const saveSchema = strictObject({
   pathya: optionalText(5000),
   apathya: optionalText(5000),
@@ -50,6 +81,8 @@ const saveSchema = strictObject({
   notes: optionalText(5000),
   followUpDate: followUpDateSchema,
   items: z.array(itemSchema).max(100, 'Too many medicines on one prescription'),
+  diagnosis: strictObject({ provisional: clearableText(5000), ayurvedicDiagnosis: clearableText(5000) }).optional(),
+  panchakarma: courseSchema.optional(),
 });
 
 const dispenseSchema = strictObject({
@@ -89,9 +122,19 @@ const routes: RouteDef[] = [
     },
   },
   {
+    method: 'get',
+    path: '/visit/:visitId/previous',
+    access: { permission: 'prescription:read' },
+    handler: async (req, res) => {
+      res.json(await prescriptionService.getPreviousPrescription(getCtx(req), parse(idSchema, req.params.visitId)));
+    },
+  },
+  {
     method: 'post',
     path: '/visit/:visitId',
     access: { permission: 'prescription:write' },
+    // With a Panchakarma course in the body, a retry must not create a second course.
+    idempotent: true,
     handler: async (req, res) => {
       const visitId = parse(idSchema, req.params.visitId);
       const body = parse(saveSchema, req.body);

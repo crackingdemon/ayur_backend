@@ -83,6 +83,7 @@ async function insertInvoice(ctx, tx, input) {
                 invoiceNumber,
                 patientId: input.patientId,
                 prescriptionId: input.prescriptionId ?? null,
+                panchakarmaId: input.panchakarmaId ?? null,
                 subTotal: (0, money_1.paiseToRupees)(subTotal),
                 discount: (0, money_1.paiseToRupees)(discount),
                 total: (0, money_1.paiseToRupees)(total),

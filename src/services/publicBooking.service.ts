@@ -1,5 +1,6 @@
 import { prisma } from '../lib/prisma';
 import { BadRequestError, NotFoundError } from '../lib/errors';
+import { mailAvailableFor } from '../lib/mail';
 import { addDays } from '../lib/time';
 import {
   assertRequestFits,
@@ -37,12 +38,15 @@ async function clinicBySlug(slug: string) {
       address: true,
       slug: true,
       timezone: true,
+      emailPatients: true,
       facilities: { select: { id: true, name: true, address: true, phone: true, onlineBooking: true }, orderBy: { createdAt: 'asc' } },
     },
   });
   if (!org) throw new NotFoundError('Clinic');
   const listed = org.facilities.filter((f) => f.onlineBooking);
-  return { org, listed, bookingOpen: org.facilities.length === 0 || listed.length > 0 };
+  // Clinics that email patients ask for an address: that is how the confirmation (and meeting link) reaches them.
+  const emailRequired = org.emailPatients && mailAvailableFor(org.id);
+  return { org, listed, bookingOpen: org.facilities.length === 0 || listed.length > 0, emailRequired };
 }
 
 const NO_RULES: BranchRules = { slotMinutes: 30, capacity: 1, hours: [], closures: [] };
@@ -108,7 +112,7 @@ function resolveBranch(
 }
 
 export async function getPublicClinic(slug: string) {
-  const { org, listed, bookingOpen } = await clinicBySlug(slug);
+  const { org, listed, bookingOpen, emailRequired } = await clinicBySlug(slug);
   const now = clinicNow(org.timezone);
   const rules = await loadRules(
     org.id,
@@ -124,6 +128,7 @@ export async function getPublicClinic(slug: string) {
     slug: org.slug,
     timezone: org.timezone,
     bookingOpen,
+    emailRequired,
     today: now.today,
     lastDate,
     facilities: listed.map((f) => {
@@ -162,9 +167,14 @@ export async function getPublicSlots(slug: string, facilityId: string | undefine
   return { date, fixedHours: true, slots: slotsOn(branch.rules, date, now, busy.get(branch.facilityId)?.get(date)) };
 }
 
+export const GENDERS = ['Male', 'Female', 'Other'] as const;
+
 export interface BookingRequestInput {
   name: string;
   phone: string;
+  email?: string;
+  age: number;
+  gender?: (typeof GENDERS)[number];
   preferredDate?: string;
   preferredTime?: string;
   message?: string;
@@ -175,7 +185,7 @@ export interface BookingRequestInput {
 const MAX_OPEN_PER_PHONE = 3;
 
 export async function createBookingRequest(slug: string, input: BookingRequestInput, ip?: string) {
-  const { org, listed, bookingOpen } = await clinicBySlug(slug);
+  const { org, listed, bookingOpen, emailRequired } = await clinicBySlug(slug);
 
   const received = { ok: true, message: 'Request received. The clinic will contact you to confirm a time.' };
   // Bots fill every field; answer exactly like a success so they learn nothing.
@@ -183,6 +193,9 @@ export async function createBookingRequest(slug: string, input: BookingRequestIn
 
   if (!bookingOpen) {
     throw new BadRequestError('This clinic is not taking online requests right now. Please call the clinic.', 'BOOKING_CLOSED');
+  }
+  if (emailRequired && !input.email) {
+    throw new BadRequestError('Please enter your email address. Your confirmation is sent there.', 'EMAIL_REQUIRED');
   }
 
   const now = clinicNow(org.timezone);
@@ -244,6 +257,9 @@ export async function createBookingRequest(slug: string, input: BookingRequestIn
         facilityId: branch.facilityId,
         name: input.name,
         phone: input.phone,
+        email: input.email ?? null,
+        age: input.age,
+        gender: input.gender ?? null,
         preferredDate: input.preferredDate ?? null,
         preferredTime: input.preferredTime ?? null,
         message: input.message ?? null,

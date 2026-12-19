@@ -28,6 +28,7 @@ const RAW_PRISMA_ALLOWLIST = new Set([
   'app.ts', // health check
   'index.ts', // disconnect on shutdown
   'middlewares/idempotency.middleware.ts', // keyed by user + org explicitly
+  'services/mailWorker.ts', // sends queued emails of every clinic (rows were queued by clinic-scoped code)
 ]);
 
 describe('static guarantees', () => {
@@ -61,6 +62,8 @@ describe('static guarantees', () => {
       'post /api/auth/switch-organization',
       'post /api/auth/change-password',
       'get /api/organization',
+      // patient-email switch and meeting link (no secrets), read by the booking screen
+      'get /api/organization/patient-emails',
       // self-service or checked in the service (own schedule/leave, or schedule:manage)
       'put /api/users/:userId/schedule',
       'post /api/users/:userId/leaves',

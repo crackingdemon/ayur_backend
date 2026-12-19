@@ -25,7 +25,7 @@ async function assertDoctorAssignable(ctx, tx, doctorId, facilityId) {
         include: { user: { select: { name: true } } },
     });
     if (!member)
-        throw new errors_1.BadRequestError('The selected doctor is not part of this clinic.', 'DOCTOR_NOT_IN_CLINIC');
+        throw new errors_1.BadRequestError('The selected Vaidya is not part of this clinic.', 'DOCTOR_NOT_IN_CLINIC');
     if (member.status !== 'ACTIVE') {
         throw new errors_1.BadRequestError(`${member.user.name} is not active in this clinic.`, 'DOCTOR_INACTIVE');
     }

@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { UserRole } from '@prisma/client';
 import { buildRouter, type RouteDef } from './registry';
 import { getCtx } from '../auth/context';
-import { idSchema, optionalText, parse, requiredText, strictObject } from '../lib/http';
+import { idSchema, meetingLinkSchema, optionalText, parse, requiredText, strictObject } from '../lib/http';
 import { rupeesSchema } from '../lib/money';
 import { isDateString, isTimeString } from '../lib/time';
 import * as staffService from '../services/staff.service';
@@ -28,6 +28,8 @@ const updateStaffSchema = strictObject({
   registrationNumber: z.string().trim().max(60).nullable().optional(),
   specialization: z.string().trim().max(120).nullable().optional(),
   consultationFee: rupeesSchema.nullable().optional(),
+  /** This Vaidya's own video room for online consultations; null = use the clinic's. */
+  meetingLink: meetingLinkSchema().optional(),
 });
 
 const time = z.string().refine((v) => isTimeString(v) || v === '24:00', 'Time must be HH:mm');

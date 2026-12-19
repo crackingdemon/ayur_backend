@@ -56,3 +56,41 @@ export const requiredText = (max = 200) => z.string().trim().min(1, 'Required').
 
 /** Strict object: unknown keys are rejected so frontend/backend drift fails loudly. */
 export const strictObject = <T extends z.ZodRawShape>(shape: T) => z.strictObject(shape);
+
+const emailRule = z.email('Enter a valid email address').max(254);
+
+/** Optional email address: trimmed and lower-cased; empty → undefined. */
+export const optionalEmail = () =>
+  z
+    .string()
+    .max(254)
+    .transform((s) => s.trim().toLowerCase())
+    .pipe(z.union([z.literal(''), emailRule]))
+    .optional()
+    .transform((s) => (s ? s : undefined));
+
+/** For updates: '' or null clears the address (→ null); undefined leaves it unchanged. */
+export const clearableEmail = () =>
+  z
+    .union([z.string().max(254), z.null()])
+    .optional()
+    .transform((s) => (s === undefined ? undefined : s === null ? null : s.trim().toLowerCase()))
+    .pipe(z.union([z.undefined(), z.null(), z.literal(''), emailRule]))
+    .transform((s) => (s === '' ? null : s));
+
+/** A video meeting link (e.g. https://meet.google.com/abc-defg-hij): https only. '' or null clears it. */
+export const meetingLinkSchema = () =>
+  z
+    .union([z.string().max(300), z.null()])
+    .transform((s) => (s === null ? null : s.trim()))
+    .refine((s) => s === null || s === '' || isHttpsUrl(s), 'Enter the full meeting link, starting with https://')
+    .transform((s) => (s ? s : null));
+
+function isHttpsUrl(value: string): boolean {
+  try {
+    const u = new URL(value);
+    return u.protocol === 'https:' && Boolean(u.hostname) && !/\s/.test(value);
+  } catch {
+    return false;
+  }
+}

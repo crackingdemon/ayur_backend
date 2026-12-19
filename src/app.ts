@@ -15,6 +15,7 @@ import { userRoutes } from './routes/user.routes';
 import { patientRoutes } from './routes/patient.routes';
 import { appointmentRoutes } from './routes/appointment.routes';
 import { prescriptionRoutes } from './routes/prescription.routes';
+import { prescriptionTemplateRoutes } from './routes/prescriptionTemplate.routes';
 import { billingRoutes } from './routes/billing.routes';
 import { inventoryRoutes } from './routes/inventory.routes';
 import { financeRoutes } from './routes/finance.routes';
@@ -71,6 +72,7 @@ export function createApp() {
   app.use('/api/patients', patientRoutes);
   app.use('/api/appointments', appointmentRoutes);
   app.use('/api/prescriptions', prescriptionRoutes);
+  app.use('/api/prescription-templates', prescriptionTemplateRoutes);
   app.use('/api/billing', billingRoutes);
   app.use('/api/inventory', inventoryRoutes);
   app.use('/api/finance', financeRoutes);

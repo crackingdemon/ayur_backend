@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { buildRouter, type RouteDef } from './registry';
 import { getCtx } from '../auth/context';
-import { clearableText, idSchema, optionalText, paginationSchema, parse, requiredText, strictObject } from '../lib/http';
+import { clearableEmail, clearableText, idSchema, optionalEmail, optionalText, paginationSchema, parse, requiredText, strictObject } from '../lib/http';
 import * as patientService from '../services/patient.service';
 
 const patientSchema = strictObject({
@@ -9,12 +9,15 @@ const patientSchema = strictObject({
   age: z.number().int().min(0, 'Age cannot be negative').max(150),
   gender: requiredText(30),
   phone: requiredText(30),
+  email: optionalEmail(),
   bloodGroup: optionalText(10),
   allergies: optionalText(2000),
   pastHistory: optionalText(5000),
   drugHistory: optionalText(5000),
   personalHistory: optionalText(5000),
   familyHistory: optionalText(5000),
+  /** Branch the patient registers at (its code goes into the patient ID). Defaults to the current branch. */
+  facilityId: idSchema.optional(),
 });
 
 const patientUpdateSchema = strictObject({
@@ -22,6 +25,7 @@ const patientUpdateSchema = strictObject({
   age: z.number().int().min(0, 'Age cannot be negative').max(150).optional(),
   gender: requiredText(30).optional(),
   phone: requiredText(30).optional(),
+  email: clearableEmail(),
   bloodGroup: clearableText(10),
   allergies: clearableText(2000),
   pastHistory: clearableText(5000),

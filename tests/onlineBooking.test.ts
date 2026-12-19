@@ -95,14 +95,14 @@ describe('a chosen slot is held', () => {
     expect((await put({ slotMinutes: 15, hours: [{ dayOfWeek: weekday(target), start: '09:00', end: '10:00' }] })).status).toBe(200);
     expect(await slots(K, target)).toEqual(['09:00', '09:15', '09:30', '09:45']);
 
-    expect((await pub().post(url(K)).send({ name: 'Ravi', phone: '9822200001', preferredDate: target, preferredTime: '09:15' })).status).toBe(202);
+    expect((await pub().post(url(K)).send({ name: 'Ravi', phone: '9822200001', age: 30, preferredDate: target, preferredTime: '09:15' })).status).toBe(202);
     expect(await slots(K, target)).toEqual(['09:00', '09:30', '09:45']);
 
-    const taken = await pub().post(url(K)).send({ name: 'Sita', phone: '9822200002', preferredDate: target, preferredTime: '09:15' });
+    const taken = await pub().post(url(K)).send({ name: 'Sita', phone: '9822200002', age: 30, preferredDate: target, preferredTime: '09:15' });
     expect(taken.status).toBe(409);
     expect(taken.body.code).toBe('SLOT_TAKEN');
     // The same person sending it again is fine and adds nothing.
-    expect((await pub().post(url(K)).send({ name: 'Ravi', phone: '9822200001', preferredDate: target, preferredTime: '09:15' })).status).toBe(202);
+    expect((await pub().post(url(K)).send({ name: 'Ravi', phone: '9822200001', age: 30, preferredDate: target, preferredTime: '09:15' })).status).toBe(202);
     expect(await prisma.bookingRequest.count({ where: { organizationId: K.orgId, preferredTime: '09:15' } })).toBe(1);
 
     // The staff day view shows who holds what, as counts only.
@@ -123,7 +123,7 @@ describe('a chosen slot is held', () => {
     const visit = await book(K.admin, { doctorId: K.adminId, date: target, time: '09:30', duration: 30 });
     expect(visit.status).toBe(201);
     expect(await slots(K, target)).toEqual(['09:00', '09:15']);
-    expect((await pub().post(url(K)).send({ name: 'Sita', phone: '9822200002', preferredDate: target, preferredTime: '09:45' })).body.code).toBe('SLOT_TAKEN');
+    expect((await pub().post(url(K)).send({ name: 'Sita', phone: '9822200002', age: 30, preferredDate: target, preferredTime: '09:45' })).body.code).toBe('SLOT_TAKEN');
     await K.admin.put(`/api/appointments/${visit.body.id}/status`).send({ status: 'Cancelled' });
     expect(await slots(K, target)).toEqual(['09:00', '09:15', '09:30', '09:45']);
   });
@@ -140,11 +140,11 @@ describe('a chosen slot is held', () => {
     const log = await prisma.auditLog.findFirst({ where: { organizationId: K.orgId, action: 'online-booking.update' }, orderBy: { createdAt: 'desc' } });
     expect(JSON.stringify(log?.changes)).toContain('"capacity":2');
 
-    expect((await pub().post(url(K)).send({ name: 'P1', phone: '9833300001', preferredDate: target, preferredTime: '10:00' })).status).toBe(202);
+    expect((await pub().post(url(K)).send({ name: 'P1', phone: '9833300001', age: 30, preferredDate: target, preferredTime: '10:00' })).status).toBe(202);
     expect(await slots(K, target)).toEqual(['10:00']);
-    expect((await pub().post(url(K)).send({ name: 'P2', phone: '9833300002', preferredDate: target, preferredTime: '10:00' })).status).toBe(202);
+    expect((await pub().post(url(K)).send({ name: 'P2', phone: '9833300002', age: 30, preferredDate: target, preferredTime: '10:00' })).status).toBe(202);
     expect(await slots(K, target)).toEqual([]);
-    expect((await pub().post(url(K)).send({ name: 'P3', phone: '9833300003', preferredDate: target, preferredTime: '10:00' })).body.code).toBe('SLOT_TAKEN');
+    expect((await pub().post(url(K)).send({ name: 'P3', phone: '9833300003', age: 30, preferredDate: target, preferredTime: '10:00' })).body.code).toBe('SLOT_TAKEN');
     // The only slot of the day is full, so the day is no longer offered.
     const page = await pub().get(`/api/public/clinics/${K.slug}`);
     expect(page.body.facilities[0].booking.openDates).not.toContain(target);
@@ -169,7 +169,7 @@ describe('a chosen slot is held', () => {
     const target = day(5);
     await K.admin.put(`/api/online-booking/branches/${K.mainFacilityId}`).send({ slotMinutes: 30, hours: [{ dayOfWeek: weekday(target), start: '11:00', end: '12:00' }] });
     const results = await Promise.all(
-      Array.from({ length: 6 }, (_, i) => pub().post(url(K)).send({ name: `Racer ${i}`, phone: `98444000${10 + i}`, preferredDate: target, preferredTime: '11:00' })),
+      Array.from({ length: 6 }, (_, i) => pub().post(url(K)).send({ name: `Racer ${i}`, phone: `98444000${10 + i}`, age: 30, preferredDate: target, preferredTime: '11:00' })),
     );
     expect(results.filter((r) => r.status === 202)).toHaveLength(1);
     expect(results.filter((r) => r.status === 409 && r.body.code === 'SLOT_TAKEN')).toHaveLength(5);
@@ -177,7 +177,7 @@ describe('a chosen slot is held', () => {
 
     // The same person double-clicking only ever creates one request.
     const twice = await Promise.all(
-      [0, 1, 2].map(() => pub().post(url(K)).send({ name: 'Double', phone: '9844400099', preferredDate: target, preferredTime: '11:30' })),
+      [0, 1, 2].map(() => pub().post(url(K)).send({ name: 'Double', phone: '9844400099', age: 30, preferredDate: target, preferredTime: '11:30' })),
     );
     expect(twice.every((r) => r.status === 202)).toBe(true);
     expect(await prisma.bookingRequest.count({ where: { organizationId: K.orgId, phone: '9844400099' } })).toBe(1);
@@ -225,10 +225,10 @@ describe('online booking settings and the public page', () => {
     expect((await pub().get(`/api/public/clinics/${K.slug}/slots?date=${day(4)}`)).body.slots).toEqual([]);
 
     const url = `/api/public/clinics/${K.slug}/booking-requests`;
-    expect((await pub().post(url).send({ name: 'A', phone: '9844444441' })).body.code).toBe('SLOT_REQUIRED');
-    expect((await pub().post(url).send({ name: 'A', phone: '9844444441', preferredDate: target, preferredTime: '10:30' })).body.code).toBe('SLOT_UNAVAILABLE');
-    expect((await pub().post(url).send({ name: 'A', phone: '9844444441', preferredDate: day(4), preferredTime: '09:00' })).body.code).toBe('DAY_CLOSED');
-    const good = await pub().post(url).send({ name: 'A', phone: '9844444441', preferredDate: target, preferredTime: '16:30' });
+    expect((await pub().post(url).send({ name: 'A', phone: '9844444441', age: 30 })).body.code).toBe('SLOT_REQUIRED');
+    expect((await pub().post(url).send({ name: 'A', phone: '9844444441', age: 30, preferredDate: target, preferredTime: '10:30' })).body.code).toBe('SLOT_UNAVAILABLE');
+    expect((await pub().post(url).send({ name: 'A', phone: '9844444441', age: 30, preferredDate: day(4), preferredTime: '09:00' })).body.code).toBe('DAY_CLOSED');
+    const good = await pub().post(url).send({ name: 'A', phone: '9844444441', age: 30, preferredDate: target, preferredTime: '16:30' });
     expect(good.status).toBe(202);
     const row = await prisma.bookingRequest.findFirst({ where: { organizationId: K.orgId, name: 'A' } });
     expect(row).toMatchObject({ preferredDate: target, preferredTime: '16:30', facilityId: K.mainFacilityId });
@@ -236,7 +236,7 @@ describe('online booking settings and the public page', () => {
     // Clearing the hours goes back to "any day and time".
     const cleared = await put(K.admin, { hours: [] });
     expect(cleared.body.nextOpenDates).toBeNull();
-    expect((await pub().post(url).send({ name: 'B', phone: '9844444442', preferredDate: day(4), preferredTime: '13:13' })).status).toBe(202);
+    expect((await pub().post(url).send({ name: 'B', phone: '9844444442', age: 30, preferredDate: day(4), preferredTime: '13:13' })).status).toBe(202);
   });
 
   it('closed days remove slots and block requests; removing them reopens the day', async () => {
@@ -256,7 +256,7 @@ describe('online booking settings and the public page', () => {
     expect(JSON.stringify(page.body)).not.toContain('Retreat week'); // the reason stays private
     expect((await pub().get(`/api/public/clinics/${K.slug}/slots?date=${target}`)).body.slots).toEqual([]);
     const url = `/api/public/clinics/${K.slug}/booking-requests`;
-    expect((await pub().post(url).send({ name: 'C', phone: '9855555551', preferredDate: target, preferredTime: '10:00' })).body.code).toBe('DAY_CLOSED');
+    expect((await pub().post(url).send({ name: 'C', phone: '9855555551', age: 30, preferredDate: target, preferredTime: '10:00' })).body.code).toBe('DAY_CLOSED');
 
     const other = await signupClinic();
     expect((await other.admin.delete(`/api/online-booking/closures/${closure.body.id}`)).status).toBe(404);
@@ -271,9 +271,9 @@ describe('online booking settings and the public page', () => {
     const K = await signupClinic('Open Clinic');
     await K.admin.post(`/api/online-booking/branches/${K.mainFacilityId}/closures`).send({ startDate: day(5), endDate: day(6) });
     const url = `/api/public/clinics/${K.slug}/booking-requests`;
-    expect((await pub().post(url).send({ name: 'D', phone: '9866666661', preferredDate: day(6) })).body.code).toBe('DAY_CLOSED');
-    expect((await pub().post(url).send({ name: 'D', phone: '9866666661', preferredDate: day(7), preferredTime: '11:11' })).status).toBe(202);
-    expect((await pub().post(url).send({ name: 'E', phone: '9866666662' })).status).toBe(202);
+    expect((await pub().post(url).send({ name: 'D', phone: '9866666661', age: 30, preferredDate: day(6) })).body.code).toBe('DAY_CLOSED');
+    expect((await pub().post(url).send({ name: 'D', phone: '9866666661', age: 30, preferredDate: day(7), preferredTime: '11:11' })).status).toBe(202);
+    expect((await pub().post(url).send({ name: 'E', phone: '9866666662', age: 30 })).status).toBe(202);
   });
 
   it('with two branches and hours, the patient must choose a branch', async () => {
@@ -281,9 +281,9 @@ describe('online booking settings and the public page', () => {
     await K.admin.post('/api/facilities').send({ name: 'Second' });
     await K.admin.put(`/api/online-booking/branches/${K.mainFacilityId}`).send({ hours: [{ dayOfWeek: weekday(day(3)), start: '10:00', end: '11:00' }] });
     const url = `/api/public/clinics/${K.slug}/booking-requests`;
-    expect((await pub().post(url).send({ name: 'F', phone: '9877777771', preferredDate: day(3), preferredTime: '10:00' })).body.code).toBe('BRANCH_REQUIRED');
+    expect((await pub().post(url).send({ name: 'F', phone: '9877777771', age: 30, preferredDate: day(3), preferredTime: '10:00' })).body.code).toBe('BRANCH_REQUIRED');
     expect((await pub().get(`/api/public/clinics/${K.slug}/slots?date=${day(3)}`)).body.code).toBe('BRANCH_REQUIRED');
-    expect((await pub().post(url).send({ name: 'F', phone: '9877777771', preferredDate: day(3), preferredTime: '10:00', facilityId: K.mainFacilityId })).status).toBe(202);
+    expect((await pub().post(url).send({ name: 'F', phone: '9877777771', age: 30, preferredDate: day(3), preferredTime: '10:00', facilityId: K.mainFacilityId })).status).toBe(202);
   });
 });
 
@@ -291,9 +291,9 @@ describe('online requests inbox', () => {
   it('searches by name or phone, counts by status and paginates', async () => {
     const K = await signupClinic('Inbox Clinic');
     const url = `/api/public/clinics/${K.slug}/booking-requests`;
-    await pub().post(url).send({ name: 'Kavya Menon', phone: '9811100001' });
-    await pub().post(url).send({ name: 'Rohit Shah', phone: '9811100002' });
-    await pub().post(url).send({ name: 'Leela Das', phone: '9811100003' });
+    await pub().post(url).send({ name: 'Kavya Menon', phone: '9811100001', age: 30 });
+    await pub().post(url).send({ name: 'Rohit Shah', phone: '9811100002', age: 30 });
+    await pub().post(url).send({ name: 'Leela Das', phone: '9811100003', age: 30 });
 
     const page1 = await K.admin.get('/api/booking-requests?status=New&limit=2&page=1');
     expect(page1.body.data).toHaveLength(2);

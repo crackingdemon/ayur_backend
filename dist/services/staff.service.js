@@ -54,6 +54,7 @@ function shapeMember(m, facilityIds) {
         registrationNumber: m.registrationNumber,
         specialization: m.specialization,
         consultationFee: m.consultationFee,
+        meetingLink: m.meetingLink,
         allFacilities: m.role === 'ADMIN',
         facilityAccess: facilityIds.map((facilityId) => ({ facilityId })),
     };
@@ -163,6 +164,7 @@ async function updateStaff(ctx, userId, input) {
         ...(input.consultationFee !== undefined && {
             consultationFee: input.consultationFee === null ? null : (0, money_1.paiseToDecimalString)((0, money_1.toPaise)(input.consultationFee)),
         }),
+        ...(input.meetingLink !== undefined && { meetingLink: input.meetingLink }),
     };
     const updated = await ctx.db.$transaction(async (tx) => {
         const row = await tx.organizationMember.update({
@@ -181,6 +183,7 @@ async function updateStaff(ctx, userId, input) {
                 'registrationNumber',
                 'specialization',
                 'consultationFee',
+                'meetingLink',
             ]),
         }, tx);
         return row;

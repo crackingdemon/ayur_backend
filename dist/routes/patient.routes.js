@@ -44,18 +44,22 @@ const patientSchema = (0, http_1.strictObject)({
     age: zod_1.z.number().int().min(0, 'Age cannot be negative').max(150),
     gender: (0, http_1.requiredText)(30),
     phone: (0, http_1.requiredText)(30),
+    email: (0, http_1.optionalEmail)(),
     bloodGroup: (0, http_1.optionalText)(10),
     allergies: (0, http_1.optionalText)(2000),
     pastHistory: (0, http_1.optionalText)(5000),
     drugHistory: (0, http_1.optionalText)(5000),
     personalHistory: (0, http_1.optionalText)(5000),
     familyHistory: (0, http_1.optionalText)(5000),
+    /** Branch the patient registers at (its code goes into the patient ID). Defaults to the current branch. */
+    facilityId: http_1.idSchema.optional(),
 });
 const patientUpdateSchema = (0, http_1.strictObject)({
     name: (0, http_1.requiredText)(120).optional(),
     age: zod_1.z.number().int().min(0, 'Age cannot be negative').max(150).optional(),
     gender: (0, http_1.requiredText)(30).optional(),
     phone: (0, http_1.requiredText)(30).optional(),
+    email: (0, http_1.clearableEmail)(),
     bloodGroup: (0, http_1.clearableText)(10),
     allergies: (0, http_1.clearableText)(2000),
     pastHistory: (0, http_1.clearableText)(5000),

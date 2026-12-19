@@ -159,7 +159,7 @@ describe('cross-clinic isolation', () => {
     expect((await dbB.patient.updateMany({ where: { id: a.patient }, data: { name: 'x' } })).count).toBe(0);
     await expect(dbB.patient.findMany({ where: { organizationId: A.orgId } })).rejects.toBeInstanceOf(TenantViolationError);
     await expect(
-      dbB.patient.create({ data: { organizationId: A.orgId, name: 'x', age: 1, gender: 'M', phone: '1' } }),
+      dbB.patient.create({ data: { organizationId: A.orgId, patientCode: 'X-2026-0001', name: 'x', age: 1, gender: 'M', phone: '1' } }),
     ).rejects.toBeInstanceOf(TenantViolationError);
     await expect(dbB.patient.update({ where: { id: a.patient }, data: { organizationId: A.orgId } })).rejects.toBeInstanceOf(TenantViolationError);
     await expect((dbB as unknown as { user: { findMany: () => Promise<unknown> } }).user.findMany()).rejects.toBeInstanceOf(TenantViolationError);

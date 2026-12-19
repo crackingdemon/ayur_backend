@@ -6,6 +6,7 @@ import { auditSystem } from '../lib/audit';
 import { ConflictError, ForbiddenError, UnauthorizedError } from '../lib/errors';
 import { permissionsFor } from '../auth/permissions';
 import { createSession, loadFacilityAccess, revokeSession, revokeUserSessions, verifyToken, type ClientMeta } from './session.service';
+import { pickBranchCode } from './patientCode.service';
 
 const BCRYPT_ROUNDS = 12;
 // Used when the email does not exist so both paths take the same time
@@ -54,7 +55,7 @@ export async function buildMe(userId: string, organizationId: string) {
     prisma.facility.findMany({
       where: { organizationId, id: { in: access.ids } },
       orderBy: { createdAt: 'asc' },
-      select: { id: true, name: true, type: true, address: true, phone: true },
+      select: { id: true, name: true, code: true, type: true, address: true, phone: true },
     }),
     prisma.userFacilityAccess.findMany({ where: { userId, organizationId, isPrimary: true }, select: { facilityId: true } }),
   ]);
@@ -104,7 +105,7 @@ export async function signup(
           data: { userId: user.id, organizationId: org.id, role: 'ADMIN', isClinician: true },
         });
         const facility = await tx.facility.create({
-          data: { organizationId: org.id, name: 'Main Clinic', type: 'CLINIC', address: data.address ?? null },
+          data: { organizationId: org.id, name: 'Main Clinic', code: pickBranchCode('Main Clinic', []), type: 'CLINIC', address: data.address ?? null },
         });
         await tx.userFacilityAccess.create({
           data: { userId: user.id, facilityId: facility.id, organizationId: org.id, isPrimary: true },

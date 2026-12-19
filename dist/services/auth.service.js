@@ -20,6 +20,7 @@ const audit_1 = require("../lib/audit");
 const errors_1 = require("../lib/errors");
 const permissions_1 = require("../auth/permissions");
 const session_service_1 = require("./session.service");
+const patientCode_service_1 = require("./patientCode.service");
 const BCRYPT_ROUNDS = 12;
 // Used when the email does not exist so both paths take the same time
 // (prevents discovering which emails have accounts by timing).
@@ -59,7 +60,7 @@ async function buildMe(userId, organizationId) {
         prisma_1.prisma.facility.findMany({
             where: { organizationId, id: { in: access.ids } },
             orderBy: { createdAt: 'asc' },
-            select: { id: true, name: true, type: true, address: true, phone: true },
+            select: { id: true, name: true, code: true, type: true, address: true, phone: true },
         }),
         prisma_1.prisma.userFacilityAccess.findMany({ where: { userId, organizationId, isPrimary: true }, select: { facilityId: true } }),
     ]);
@@ -103,7 +104,7 @@ async function signup(data, meta) {
                     data: { userId: user.id, organizationId: org.id, role: 'ADMIN', isClinician: true },
                 });
                 const facility = await tx.facility.create({
-                    data: { organizationId: org.id, name: 'Main Clinic', type: 'CLINIC', address: data.address ?? null },
+                    data: { organizationId: org.id, name: 'Main Clinic', code: (0, patientCode_service_1.pickBranchCode)('Main Clinic', []), type: 'CLINIC', address: data.address ?? null },
                 });
                 await tx.userFacilityAccess.create({
                     data: { userId: user.id, facilityId: facility.id, organizationId: org.id, isPrimary: true },

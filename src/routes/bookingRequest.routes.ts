@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { buildRouter, type RouteDef } from './registry';
 import { getCtx } from '../auth/context';
-import { idSchema, optionalText, paginationSchema, parse, requiredText, strictObject } from '../lib/http';
+import { idSchema, optionalEmail, optionalText, paginationSchema, parse, requiredText, strictObject } from '../lib/http';
 import { isDateString, isTimeString } from '../lib/time';
 import { bookingRequestRateLimiter, publicReadRateLimiter } from '../middlewares/rateLimiter.middleware';
 import * as publicBooking from '../services/publicBooking.service';
@@ -21,6 +21,9 @@ const publicRequestSchema = strictObject({
     .string()
     .trim()
     .regex(/^\+?[0-9][0-9\s-]{6,18}[0-9]$/, 'Enter a valid phone number'),
+  email: optionalEmail(),
+  age: z.number({ error: 'Please enter your age' }).int('Age must be a whole number').min(0, 'Enter a valid age').max(120, 'Enter a valid age'),
+  gender: z.enum(publicBooking.GENDERS).optional(),
   preferredDate: z.string().refine(isDateString, 'Use YYYY-MM-DD').optional(),
   preferredTime: z.string().refine(isTimeString, 'Use HH:mm').optional(),
   message: optionalText(1000),

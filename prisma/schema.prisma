@@ -28,34 +28,47 @@ enum MemberStatus {
 }
 
 model Organization {
-  id        String   @id @default(uuid())
-  name      String
-  address   String?
-  slug      String   @unique
-  timezone  String   @default("Asia/Kolkata")
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id            String   @id @default(uuid())
+  name          String
+  address       String?
+  slug          String   @unique
+  timezone      String   @default("Asia/Kolkata")
+  /// Video room for online consultations (e.g. a fixed Google Meet link). A Vaidya's own link wins.
+  meetingLink   String?
+  /// Email patients about their appointments. Only works where the server has email set up for this clinic.
+  emailPatients Boolean  @default(false)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 
-  members          OrganizationMember[]
-  patients         Patient[]
-  visits           Visit[]
-  prescriptions    Prescription[]
-  inventory        Inventory[]
-  invoices         Invoice[]
-  transactions     FinancialTransaction[]
-  inventoryLedger  InventoryTransaction[]
-  facilities       Facility[]
-  panchakarma      PanchakarmaTreatment[]
-  invoiceSequences InvoiceSequence[]
-  auditLogs        AuditLog[]
-  idempotencyKeys  IdempotencyKey[]
-  bookingRequests  BookingRequest[]
+  members               OrganizationMember[]
+  patients              Patient[]
+  visits                Visit[]
+  prescriptions         Prescription[]
+  inventory             Inventory[]
+  invoices              Invoice[]
+  transactions          FinancialTransaction[]
+  inventoryLedger       InventoryTransaction[]
+  facilities            Facility[]
+  panchakarma           PanchakarmaTreatment[]
+  treatmentPackages     TreatmentPackage[]
+  therapies             Therapy[]
+  therapists            Therapist[]
+  therapyRooms          TherapyRoom[]
+  prescriptionTemplates PrescriptionTemplate[]
+  invoiceSequences      InvoiceSequence[]
+  patientCodeSequences  PatientCodeSequence[]
+  auditLogs             AuditLog[]
+  idempotencyKeys       IdempotencyKey[]
+  bookingRequests       BookingRequest[]
+  emailOutbox           EmailOutbox[]
 }
 
 model Facility {
   id                 String   @id @default(uuid())
   organizationId     String
   name               String
+  /// Short code used in patient IDs ("MAI" → MAI-2026-0001), unique in the clinic. Changing it affects only new patients.
+  code               String
   type               String   @default("CLINIC")
   address            String?
   phone              String?
@@ -70,20 +83,24 @@ model Facility {
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
-  visits          Visit[]
-  inventory       Inventory[]
-  prescriptions   Prescription[]
-  invoices        Invoice[]
-  users           UserFacilityAccess[]
-  transactions    FinancialTransaction[]
-  inventoryLedger InventoryTransaction[]
-  panchakarma     PanchakarmaTreatment[]
-  schedules       DoctorSchedule[]
-  bookingRequests BookingRequest[]
-  onlineHours     OnlineBookingHours[]
-  onlineClosures  OnlineBookingClosure[]
+  visits             Visit[]
+  inventory          Inventory[]
+  prescriptions      Prescription[]
+  invoices           Invoice[]
+  users              UserFacilityAccess[]
+  transactions       FinancialTransaction[]
+  inventoryLedger    InventoryTransaction[]
+  panchakarma        PanchakarmaTreatment[]
+  schedules          DoctorSchedule[]
+  bookingRequests    BookingRequest[]
+  onlineHours        OnlineBookingHours[]
+  onlineClosures     OnlineBookingClosure[]
+  therapists         Therapist[]
+  therapyRooms       TherapyRoom[]
+  registeredPatients Patient[]
 
   @@unique([id, organizationId])
+  @@unique([organizationId, code])
   @@index([organizationId])
 }
 
@@ -113,6 +130,8 @@ model OrganizationMember {
   registrationNumber String?
   specialization     String?
   consultationFee    Decimal?     @db.Decimal(12, 2)
+  /// This Vaidya's own video room for online consultations (else the clinic's).
+  meetingLink        String?
   createdAt          DateTime     @default(now())
   updatedAt          DateTime     @updatedAt
 
@@ -164,29 +183,37 @@ model Session {
 }
 
 model Patient {
-  id              String    @id @default(uuid())
-  organizationId  String
-  name            String
-  age             Int
-  gender          String
-  phone           String
-  bloodGroup      String?
-  allergies       String?
-  pastHistory     String?
-  drugHistory     String?
-  personalHistory String?
-  familyHistory   String?
-  createdAt       DateTime  @default(now())
-  updatedAt       DateTime  @updatedAt
-  deletedAt       DateTime?
+  id                   String    @id @default(uuid())
+  organizationId       String
+  /// Clinic-facing ID: <branch code>-<year registered>-<number>, e.g. MAI-2026-0001. Never changes and is never reused.
+  patientCode          String
+  /// The branch the patient was registered at (its code is in patientCode).
+  registeredFacilityId String?
+  name                 String
+  age                  Int
+  gender               String
+  phone                String
+  /// For appointment emails (confirmation, changes, meeting link).
+  email                String?
+  bloodGroup           String?
+  allergies            String?
+  pastHistory          String?
+  drugHistory          String?
+  personalHistory      String?
+  familyHistory        String?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+  deletedAt            DateTime?
 
-  organization  Organization           @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  visits        Visit[]
-  invoices      Invoice[]
-  prescriptions Prescription[]
-  panchakarma   PanchakarmaTreatment[]
+  organization       Organization           @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  registeredFacility Facility?              @relation(fields: [registeredFacilityId, organizationId], references: [id, organizationId], onDelete: NoAction)
+  visits             Visit[]
+  invoices           Invoice[]
+  prescriptions      Prescription[]
+  panchakarma        PanchakarmaTreatment[]
 
   @@unique([id, organizationId])
+  @@unique([organizationId, patientCode])
   @@index([organizationId, name])
   @@index([organizationId, phone])
 }
@@ -205,6 +232,8 @@ model Visit {
   status         String    @default("Scheduled") // Scheduled, Waiting, In Consultation, Completed, Cancelled
   type           String    @default("Walk-in")
   duration       Int       @default(30)
+  /// Online (video) consultation: the patient is sent the meeting link.
+  isOnline       Boolean   @default(false)
   checkInTime    DateTime?
   checkoutTime   DateTime?
   createdAt      DateTime  @default(now())
@@ -221,6 +250,7 @@ model Visit {
   prescription   Prescription?
   panchakarma    PanchakarmaTreatment[]
   bookingRequest BookingRequest?
+  emails         EmailOutbox[]
 
   @@unique([id, organizationId])
   @@index([organizationId, patientId])
@@ -400,7 +430,8 @@ model Invoice {
   facilityId     String?
   patientId      String
   prescriptionId String?   @unique
-  panchakarmaId  String?   @unique
+  // A treatment may be billed again after its invoice is cancelled (at most one open invoice: service rule).
+  panchakarmaId  String?
   invoiceNumber  String?
   subTotal       Decimal   @default(0) @db.Decimal(12, 2)
   discount       Decimal   @default(0) @db.Decimal(12, 2)
@@ -422,13 +453,25 @@ model Invoice {
   @@unique([id, organizationId])
   @@unique([organizationId, invoiceNumber])
   @@unique([prescriptionId, organizationId])
-  @@unique([panchakarmaId, organizationId])
+  @@index([organizationId, panchakarmaId])
   @@index([organizationId, patientId])
   @@index([organizationId, status])
   @@index([organizationId, date])
 }
 
 // Atomic counter for sequential invoice numbers per clinic per Indian financial year.
+/// Last patient number handed out per ID prefix (branch code) and year: MAI-2026-0001, MAI-2026-0002, … restarting each year.
+model PatientCodeSequence {
+  organizationId String
+  prefix         String
+  year           Int
+  lastNumber     Int    @default(0)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@id([organizationId, prefix, year])
+}
+
 model InvoiceSequence {
   organizationId String
   fiscalYear     String
@@ -478,29 +521,72 @@ model InventoryTransaction {
   @@index([organizationId, inventoryId])
 }
 
+/// A treatment course a clinic offers, e.g. "7-day Detox": length, price and a plan for each day.
+/// Treatments copy name, days and price when they are prescribed, so later edits never change them.
+model TreatmentPackage {
+  id             String   @id @default(uuid())
+  organizationId String
+  name           String
+  description    String?
+  totalDays      Int
+  price          Decimal  @db.Decimal(12, 2)
+  /// Archived packages are kept (treatments point at them) but can no longer be prescribed.
+  active         Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization Organization              @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  days         TreatmentPackageDay[]
+  sessions     TreatmentPackageSession[]
+  treatments   PanchakarmaTreatment[]
+
+  @@unique([id, organizationId])
+  @@index([organizationId, active])
+}
+
+model TreatmentPackageDay {
+  id             String @id @default(uuid())
+  packageId      String
+  organizationId String
+  dayNumber      Int
+  /// What is done that day, e.g. "Abhyanga + Swedana".
+  plan           String
+
+  package TreatmentPackage @relation(fields: [packageId, organizationId], references: [id, organizationId], onDelete: Cascade)
+
+  @@unique([packageId, dayNumber])
+}
+
 model PanchakarmaTreatment {
   id             String    @id @default(uuid())
   patientId      String
   visitId        String?
   organizationId String
   facilityId     String?
+  packageId      String?
   name           String
+  /// Agreed price of the whole course (copied from the package; can differ per patient).
+  price          Decimal?  @db.Decimal(12, 2)
   startDate      DateTime?
+  startedAt      DateTime?
   totalDays      Int
-  status         String    @default("Active") // Active, Completed, Cancelled
+  status         String    @default("Active") // Planned, Active, Completed, Cancelled
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
-  patient      Patient      @relation(fields: [patientId, organizationId], references: [id, organizationId], onDelete: Cascade)
-  visit        Visit?       @relation(fields: [visitId, organizationId], references: [id, organizationId], onDelete: NoAction)
-  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  facility     Facility?    @relation(fields: [facilityId, organizationId], references: [id, organizationId], onDelete: NoAction)
-  invoice      Invoice?
+  patient      Patient           @relation(fields: [patientId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  visit        Visit?            @relation(fields: [visitId, organizationId], references: [id, organizationId], onDelete: NoAction)
+  organization Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  facility     Facility?         @relation(fields: [facilityId, organizationId], references: [id, organizationId], onDelete: NoAction)
+  package      TreatmentPackage? @relation(fields: [packageId, organizationId], references: [id, organizationId], onDelete: NoAction)
+  invoices     Invoice[]
 
-  days PanchakarmaDay[]
+  days     PanchakarmaDay[]
+  sessions PanchakarmaSession[]
 
   @@unique([id, organizationId])
   @@index([organizationId, status])
+  @@index([organizationId, patientId])
 }
 
 model PanchakarmaDay {
@@ -509,17 +595,187 @@ model PanchakarmaDay {
   organizationId String
   dayNumber      Int
   date           DateTime?
+  /// What is planned for the day (from the package or the doctor).
+  plan           String?
+  /// What the therapist recorded on the day.
   notes          String?
   status         String    @default("Pending") // Pending, Completed, Missed
+  completedAt    DateTime?
+  completedById  String?
+  /// Name of whoever ticked the day (snapshot, like Visit.doctor).
+  completedBy    String?
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
   treatment PanchakarmaTreatment @relation(fields: [treatmentId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  sessions  PanchakarmaSession[]
 
+  @@unique([id, organizationId])
+  @@unique([treatmentId, dayNumber])
   @@index([treatmentId])
+  @@index([organizationId, date])
 }
 
 // Weekly working hours of a clinician at a branch (times are in the clinic's timezone).
+/// A therapy the centre offers (Abhyanga, Shirodhara, Basti, …): the building block of packages and daily sessions.
+model Therapy {
+  id              String   @id @default(uuid())
+  organizationId  String
+  name            String
+  /// Purvakarma, Pradhanakarma, Paschatkarma or Other.
+  phase           String   @default("Other")
+  durationMinutes Int      @default(45)
+  /// Reference price per session (information only; a course is billed at its agreed course price).
+  price           Decimal? @db.Decimal(12, 2)
+  /// Usual oil / medicine and amount, e.g. "Ksheerabala taila 100 ml".
+  material        String?
+  description     String?
+  active          Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  organization    Organization              @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  sessions        PanchakarmaSession[]
+  packageSessions TreatmentPackageSession[]
+
+  @@unique([id, organizationId])
+  @@index([organizationId, active])
+}
+
+/// A therapist (masseur / attendant). Not a login: the front desk or doctor records their sessions.
+model Therapist {
+  id             String   @id @default(uuid())
+  organizationId String
+  /// Branch the therapist works at; null = every branch.
+  facilityId     String?
+  name           String
+  gender         String
+  phone          String?
+  active         Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  facility     Facility?            @relation(fields: [facilityId, organizationId], references: [id, organizationId], onDelete: NoAction)
+  sessions     PanchakarmaSession[] @relation("SessionTherapist")
+  assisting    PanchakarmaSession[] @relation("SessionAssistant")
+
+  @@unique([id, organizationId])
+  @@index([organizationId, active])
+}
+
+/// A therapy room at a branch (e.g. "Droni room 1").
+model TherapyRoom {
+  id             String   @id @default(uuid())
+  organizationId String
+  facilityId     String
+  name           String
+  active         Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  facility     Facility             @relation(fields: [facilityId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  sessions     PanchakarmaSession[]
+
+  @@unique([id, organizationId])
+  @@index([organizationId, facilityId, active])
+}
+
+/// The therapies planned for one day of a package (copied into a patient's course when prescribed).
+model TreatmentPackageSession {
+  id              String  @id @default(uuid())
+  organizationId  String
+  packageId       String
+  dayNumber       Int
+  therapyId       String?
+  name            String
+  phase           String?
+  material        String?
+  durationMinutes Int     @default(45)
+  sortOrder       Int     @default(0)
+
+  package TreatmentPackage @relation(fields: [packageId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  therapy Therapy?         @relation(fields: [therapyId, organizationId], references: [id, organizationId], onDelete: NoAction)
+
+  @@index([packageId, dayNumber])
+}
+
+/// One therapy session on one day of a patient's course: what, when, where, by whom, and what was recorded.
+model PanchakarmaSession {
+  id              String    @id @default(uuid())
+  organizationId  String
+  treatmentId     String
+  dayId           String
+  therapyId       String?
+  /// Therapy name as planned (kept even if the therapy is renamed or archived later).
+  name            String
+  phase           String?
+  material        String?
+  sortOrder       Int       @default(0)
+  /// Start time as clinic-local minutes after midnight on the day's date; null = not scheduled yet.
+  startMinute     Int?
+  durationMinutes Int       @default(45)
+  therapistId     String?
+  assistantId     String?
+  roomId          String?
+  /// Pending, InProgress, Completed, Missed
+  status          String    @default("Pending")
+  startedAt       DateTime?
+  completedAt     DateTime?
+  completedById   String?
+  completedBy     String?
+  // What was recorded for the session
+  bpBefore        String?
+  bpAfter         String?
+  pulseBefore     Int?
+  pulseAfter      Int?
+  weightKg        Decimal?  @db.Decimal(5, 2)
+  /// Snehapana / Basti / Nasya quantity in ml.
+  doseMl          Int?
+  /// Number of vegas (bouts) in Vamana / Virechana.
+  vegaCount       Int?
+  observations    String?
+  reaction        String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  treatment PanchakarmaTreatment @relation(fields: [treatmentId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  day       PanchakarmaDay       @relation(fields: [dayId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  therapy   Therapy?             @relation(fields: [therapyId, organizationId], references: [id, organizationId], onDelete: NoAction)
+  therapist Therapist?           @relation("SessionTherapist", fields: [therapistId, organizationId], references: [id, organizationId], onDelete: NoAction)
+  assistant Therapist?           @relation("SessionAssistant", fields: [assistantId, organizationId], references: [id, organizationId], onDelete: NoAction)
+  room      TherapyRoom?         @relation(fields: [roomId, organizationId], references: [id, organizationId], onDelete: NoAction)
+
+  @@index([treatmentId])
+  @@index([dayId])
+  @@index([organizationId, therapistId])
+  @@index([organizationId, assistantId])
+  @@index([organizationId, roomId])
+}
+
+/// A reusable prescription (e.g. "Amavata – standard"): medicines and diet advice a doctor applies in one click.
+model PrescriptionTemplate {
+  id             String   @id @default(uuid())
+  organizationId String
+  name           String
+  /// [{ inventoryId?, name, dosage, frequency?, kala?, anupana?, duration, quantity?, instructions? }]
+  items          Json
+  pathya         String?
+  apathya        String?
+  vihara         String?
+  notes          String?
+  createdById    String?
+  createdBy      String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([id, organizationId])
+  @@index([organizationId, name])
+}
+
 model DoctorSchedule {
   id             String   @id @default(uuid())
   organizationId String
@@ -600,6 +856,9 @@ model BookingRequest {
   facilityId     String?
   name           String
   phone          String
+  email          String?
+  age            Int?
+  gender         String?
   preferredDate  String?
   preferredTime  String?
   message        String?
@@ -648,4 +907,45 @@ model OnlineBookingClosure {
   facility Facility @relation(fields: [facilityId, organizationId], references: [id, organizationId], onDelete: Cascade)
 
   @@index([organizationId, facilityId, endDate])
+}
+
+/// Emails to patients. A row is written in the same transaction as the change it reports
+/// (so nothing is announced that did not happen) and sent afterwards by the mail worker,
+/// with retries. Rows are kept as the record of what was sent.
+model EmailOutbox {
+  id             String    @id @default(uuid())
+  organizationId String
+  visitId        String?
+  /// appointment.confirmed | appointment.rescheduled | appointment.cancelled | appointment.restored | appointment.updated | test
+  kind           String
+  toEmail        String
+  toName         String?
+  cc             String[]
+  replyTo        String?
+  fromName       String
+  subject        String
+  html           String
+  text           String
+  /// Calendar file attached as invite.ics (text/calendar), if any.
+  ics            String?
+  /// Pending, Sending, Sent, Failed, Superseded (a newer email about the same visit replaced it before it went out)
+  status         String    @default("Pending")
+  attempts       Int       @default(0)
+  nextAttemptAt  DateTime  @default(now())
+  /// Not sent after this time (the appointment is over).
+  expiresAt      DateTime?
+  lockedUntil    DateTime?
+  lastError      String?
+  providerRef    String?
+  sentAt         DateTime?
+  createdById    String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  visit        Visit?       @relation(fields: [visitId, organizationId], references: [id, organizationId], onDelete: Cascade)
+
+  @@index([status, nextAttemptAt])
+  @@index([organizationId, visitId, createdAt])
+  @@index([organizationId, createdAt])
 }

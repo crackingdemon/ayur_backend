@@ -1,6 +1,8 @@
 import type { RequestContext } from '../auth/context';
 import { audit, diffFields } from '../lib/audit';
-import { ForbiddenError, NotFoundError } from '../lib/errors';
+import { ConflictError, ForbiddenError, NotFoundError } from '../lib/errors';
+import type { TenantTx } from '../lib/tenantDb';
+import { pickBranchCode } from './patientCode.service';
 import { isValidTimeZone } from '../lib/time';
 import { BadRequestError } from '../lib/errors';
 
@@ -11,6 +13,17 @@ export interface FacilityInput {
   phone?: string;
   /** Listed on the public booking page. */
   onlineBooking?: boolean;
+  /** Code used in patient IDs; made from the name when not given. */
+  code?: string;
+}
+
+/** Refuses a code another branch of the clinic already uses (codes keep patient IDs apart). */
+async function assertCodeFree(tx: TenantTx, code: string, exceptFacilityId?: string) {
+  const other = await tx.facility.findFirst({
+    where: { code, ...(exceptFacilityId ? { id: { not: exceptFacilityId } } : {}) },
+    select: { name: true },
+  });
+  if (other) throw new ConflictError(`${other.name} already uses the code ${code}. Pick another one.`, 'BRANCH_CODE_TAKEN');
 }
 
 /** Branches the caller may use (ADMIN: all branches of the clinic). */
@@ -28,10 +41,16 @@ export async function listAccessibleFacilities(ctx: RequestContext) {
 
 export async function createFacility(ctx: RequestContext, data: FacilityInput) {
   return ctx.db.$transaction(async (tx) => {
+    // One branch created at a time per clinic, so an automatic code cannot be taken twice.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`branch-code:${ctx.organizationId}`}))`;
+    let code = data.code;
+    if (code) await assertCodeFree(tx, code);
+    else code = pickBranchCode(data.name, (await tx.facility.findMany({ select: { code: true } })).map((f) => f.code));
     const facility = await tx.facility.create({
       data: {
         organizationId: ctx.organizationId,
         name: data.name,
+        code,
         type: data.type || 'CLINIC',
         address: data.address ?? null,
         phone: data.phone ?? null,
@@ -44,7 +63,7 @@ export async function createFacility(ctx: RequestContext, data: FacilityInput) {
       create: { organizationId: ctx.organizationId, userId: ctx.userId, facilityId: facility.id },
       update: {},
     });
-    await audit(ctx, { action: 'facility.create', entityType: 'Facility', entityId: facility.id, facilityId: facility.id, changes: { after: data } }, tx);
+    await audit(ctx, { action: 'facility.create', entityType: 'Facility', entityId: facility.id, facilityId: facility.id, changes: { after: { ...data, code } } }, tx);
     return facility;
   });
 }
@@ -53,6 +72,10 @@ export async function updateFacility(ctx: RequestContext, facilityId: string, da
   return ctx.db.$transaction(async (tx) => {
     const before = await tx.facility.findUnique({ where: { id: facilityId } });
     if (!before) throw new NotFoundError('Branch');
+    if (data.code && data.code !== before.code) {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`branch-code:${ctx.organizationId}`}))`;
+      await assertCodeFree(tx, data.code, facilityId);
+    }
     const updated = await tx.facility.update({ where: { id: facilityId }, data });
     await audit(
       ctx,
@@ -61,7 +84,7 @@ export async function updateFacility(ctx: RequestContext, facilityId: string, da
         entityType: 'Facility',
         entityId: facilityId,
         facilityId,
-        changes: diffFields(before as Record<string, unknown>, data as Record<string, unknown>, ['name', 'type', 'address', 'phone', 'onlineBooking']),
+        changes: diffFields(before as Record<string, unknown>, data as Record<string, unknown>, ['name', 'code', 'type', 'address', 'phone', 'onlineBooking']),
       },
       tx,
     );

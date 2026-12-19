@@ -1,8 +1,9 @@
 import type { Prisma } from '@prisma/client';
 import type { RequestContext } from '../auth/context';
-import { facilityScope, hasPermission } from '../auth/context';
+import { canAccessFacility, facilityScope, hasPermission } from '../auth/context';
 import { audit, diffFields } from '../lib/audit';
-import { NotFoundError } from '../lib/errors';
+import { BadRequestError, ForbiddenError, NotFoundError } from '../lib/errors';
+import { allocatePatientCode, normalizeCode } from './patientCode.service';
 import { pageMeta, paginate, type Pagination } from '../lib/http';
 import { assertAssignedOrAdmin, assertClinicallyWritable, loadVisit } from './visit.rules';
 
@@ -11,6 +12,7 @@ export const PATIENT_FIELDS = [
   'age',
   'gender',
   'phone',
+  'email',
   'bloodGroup',
   'allergies',
   'pastHistory',
@@ -24,6 +26,7 @@ export type PatientInput = {
   age: number;
   gender: string;
   phone: string;
+  email?: string;
   bloodGroup?: string;
   allergies?: string;
   pastHistory?: string;
@@ -39,6 +42,28 @@ export async function listPatients(ctx: RequestContext, p: Pagination, search?: 
       { name: { contains: search, mode: 'insensitive' } },
       { phone: { contains: search } },
     ];
+    // Raw SQL is not tenant-scoped by the client extension: these filter the clinic explicitly.
+    // "98765 43210", "+91-9876543210" and "9876543210" are the same number: match on digits only.
+    const digits = search.replace(/\D/g, '');
+    if (digits.length >= 4 && /^[\d\s()+.-]+$/.test(search)) {
+      const rows = await ctx.db.$queryRaw<{ id: string }[]>`
+        SELECT id FROM "Patient"
+        WHERE "organizationId" = ${ctx.organizationId} AND "deletedAt" IS NULL
+          AND regexp_replace(phone, '[^0-9]', '', 'g') LIKE ${'%' + digits + '%'}
+        LIMIT 200`;
+      if (rows.length > 0) where.OR.push({ id: { in: rows.map((r) => r.id) } });
+    }
+    // Patient IDs typed any way: "MAI-2026-0012", "mai20260012", "MAI 2026 12"… A digit is required so a
+    // name search like "Mai" does not list every patient of the MAI branch.
+    const code = normalizeCode(search);
+    if (code.length >= 3 && /\d/.test(code) && /^[A-Za-z0-9\s/-]+$/.test(search.trim())) {
+      const rows = await ctx.db.$queryRaw<{ id: string }[]>`
+        SELECT id FROM "Patient"
+        WHERE "organizationId" = ${ctx.organizationId} AND "deletedAt" IS NULL
+          AND regexp_replace("patientCode", '[^A-Z0-9]', '', 'g') LIKE ${'%' + code + '%'}
+        LIMIT 200`;
+      if (rows.length > 0) where.OR.push({ id: { in: rows.map((r) => r.id) } });
+    }
   }
   const [data, total] = await Promise.all([
     ctx.db.patient.findMany({
@@ -71,10 +96,38 @@ export async function getPatient(ctx: RequestContext, id: string) {
   return patient;
 }
 
-export async function createPatient(ctx: RequestContext, data: PatientInput) {
+/**
+ * The branch a new patient registers at (its code goes into their ID): the one asked for, else the
+ * branch the user is working in, else their main branch, else the clinic's first branch they can use.
+ */
+export async function registrationFacility(ctx: RequestContext, requested?: string): Promise<string> {
+  if (requested) {
+    if (!canAccessFacility(ctx, requested)) throw new ForbiddenError('You do not have access to that branch.', 'FACILITY_FORBIDDEN');
+    return requested;
+  }
+  if (ctx.facilityId) return ctx.facilityId;
+  if (ctx.accessibleFacilityIds.length === 1) return ctx.accessibleFacilityIds[0];
+  const primary = await ctx.db.userFacilityAccess.findFirst({
+    where: { userId: ctx.userId, isPrimary: true, facilityId: { in: ctx.accessibleFacilityIds } },
+    select: { facilityId: true },
+  });
+  if (primary) return primary.facilityId;
+  const first = await ctx.db.facility.findFirst({
+    where: { id: { in: ctx.accessibleFacilityIds } },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    select: { id: true },
+  });
+  if (!first) throw new BadRequestError('Choose the branch the patient is registering at.', 'BRANCH_REQUIRED');
+  return first.id;
+}
+
+export async function createPatient(ctx: RequestContext, input: PatientInput & { facilityId?: string }) {
+  const { facilityId: requested, ...data } = input;
+  const facilityId = await registrationFacility(ctx, requested);
   return ctx.db.$transaction(async (tx) => {
-    const patient = await tx.patient.create({ data: { ...data, organizationId: ctx.organizationId } });
-    await audit(ctx, { action: 'patient.create', entityType: 'Patient', entityId: patient.id }, tx);
+    const id = await allocatePatientCode(tx, { organizationId: ctx.organizationId, timeZone: ctx.timezone, facilityId });
+    const patient = await tx.patient.create({ data: { ...data, ...id, organizationId: ctx.organizationId } });
+    await audit(ctx, { action: 'patient.create', entityType: 'Patient', entityId: patient.id, facilityId, metadata: { patientCode: patient.patientCode } }, tx);
     return patient;
   });
 }

@@ -96,6 +96,7 @@ export async function book(
     patientId?: string;
     facilityId?: string;
     force?: boolean;
+    allowPast?: boolean;
     name?: string;
   },
 ) {
@@ -110,6 +111,7 @@ export async function book(
     doctorId: input.doctorId,
     ...(input.facilityId ? { facilityId: input.facilityId } : {}),
     ...(input.force !== undefined ? { force: input.force } : {}),
+    ...(input.allowPast !== undefined ? { allowPast: input.allowPast } : {}),
   });
 }
 

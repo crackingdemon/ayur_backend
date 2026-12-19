@@ -37,7 +37,7 @@ export async function getDashboardStats(ctx: RequestContext) {
         : Promise.resolve(null),
       ctx.db.visit.findMany({
         where: { AND: [todayVisits, { status: { in: ['Waiting', 'In Consultation'] } }] },
-        include: { patient: { select: { id: true, name: true, age: true, gender: true, phone: true } } },
+        include: { patient: { select: { id: true, patientCode: true, name: true, age: true, gender: true, phone: true } } },
         orderBy: { date: 'asc' },
         take: 10,
       }),

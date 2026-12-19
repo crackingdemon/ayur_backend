@@ -8,8 +8,18 @@ exports.getOrganization = getOrganization;
 exports.updateOrganization = updateOrganization;
 const audit_1 = require("../lib/audit");
 const errors_1 = require("../lib/errors");
+const patientCode_service_1 = require("./patientCode.service");
 const time_1 = require("../lib/time");
 const errors_2 = require("../lib/errors");
+/** Refuses a code another branch of the clinic already uses (codes keep patient IDs apart). */
+async function assertCodeFree(tx, code, exceptFacilityId) {
+    const other = await tx.facility.findFirst({
+        where: { code, ...(exceptFacilityId ? { id: { not: exceptFacilityId } } : {}) },
+        select: { name: true },
+    });
+    if (other)
+        throw new errors_1.ConflictError(`${other.name} already uses the code ${code}. Pick another one.`, 'BRANCH_CODE_TAKEN');
+}
 /** Branches the caller may use (ADMIN: all branches of the clinic). */
 async function listAccessibleFacilities(ctx) {
     const [facilities, primaryRows] = await Promise.all([
@@ -24,10 +34,18 @@ async function listAccessibleFacilities(ctx) {
 }
 async function createFacility(ctx, data) {
     return ctx.db.$transaction(async (tx) => {
+        // One branch created at a time per clinic, so an automatic code cannot be taken twice.
+        await tx.$executeRaw `SELECT pg_advisory_xact_lock(hashtext(${`branch-code:${ctx.organizationId}`}))`;
+        let code = data.code;
+        if (code)
+            await assertCodeFree(tx, code);
+        else
+            code = (0, patientCode_service_1.pickBranchCode)(data.name, (await tx.facility.findMany({ select: { code: true } })).map((f) => f.code));
         const facility = await tx.facility.create({
             data: {
                 organizationId: ctx.organizationId,
                 name: data.name,
+                code,
                 type: data.type || 'CLINIC',
                 address: data.address ?? null,
                 phone: data.phone ?? null,
@@ -40,7 +58,7 @@ async function createFacility(ctx, data) {
             create: { organizationId: ctx.organizationId, userId: ctx.userId, facilityId: facility.id },
             update: {},
         });
-        await (0, audit_1.audit)(ctx, { action: 'facility.create', entityType: 'Facility', entityId: facility.id, facilityId: facility.id, changes: { after: data } }, tx);
+        await (0, audit_1.audit)(ctx, { action: 'facility.create', entityType: 'Facility', entityId: facility.id, facilityId: facility.id, changes: { after: { ...data, code } } }, tx);
         return facility;
     });
 }
@@ -49,13 +67,17 @@ async function updateFacility(ctx, facilityId, data) {
         const before = await tx.facility.findUnique({ where: { id: facilityId } });
         if (!before)
             throw new errors_1.NotFoundError('Branch');
+        if (data.code && data.code !== before.code) {
+            await tx.$executeRaw `SELECT pg_advisory_xact_lock(hashtext(${`branch-code:${ctx.organizationId}`}))`;
+            await assertCodeFree(tx, data.code, facilityId);
+        }
         const updated = await tx.facility.update({ where: { id: facilityId }, data });
         await (0, audit_1.audit)(ctx, {
             action: 'facility.update',
             entityType: 'Facility',
             entityId: facilityId,
             facilityId,
-            changes: (0, audit_1.diffFields)(before, data, ['name', 'type', 'address', 'phone', 'onlineBooking']),
+            changes: (0, audit_1.diffFields)(before, data, ['name', 'code', 'type', 'address', 'phone', 'onlineBooking']),
         }, tx);
         return updated;
     });

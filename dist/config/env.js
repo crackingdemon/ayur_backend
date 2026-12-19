@@ -28,6 +28,22 @@ const envSchema = zod_1.z.object({
     LOG_LEVEL: zod_1.z.enum(['error', 'warn', 'info', 'debug']).optional(),
     // Disable rate limiting (tests only).
     DISABLE_RATE_LIMIT: boolString.optional(),
+    // Patient emails, sent through ZeptoMail (Zoho). No token = no emails are sent.
+    ZEPTOMAIL_TOKEN: zod_1.z.string().trim().optional(),
+    ZEPTOMAIL_API_URL: zod_1.z.url().default('https://api.zeptomail.in/v1.1/email'),
+    // Sender address on a domain verified in ZeptoMail.
+    MAIL_FROM: zod_1.z.email().optional(),
+    // Sender name; the clinic's name when unset.
+    MAIL_FROM_NAME: zod_1.z.string().trim().max(100).optional(),
+    // Where patients' replies go.
+    MAIL_REPLY_TO: zod_1.z.email().optional(),
+    // Comma-separated addresses copied on every patient email.
+    MAIL_CC: zod_1.z.string().optional(),
+    // Comma-separated clinic (organization) ids allowed to email patients. The sender identity
+    // above belongs to these clinics, so no other clinic can ever send with it.
+    MAIL_ORG_IDS: zod_1.z.string().optional(),
+    // Background sender on/off (default on, except in tests).
+    MAIL_WORKER: boolString.optional(),
 });
 const parsed = envSchema.safeParse(process.env);
 if (!parsed.success) {
@@ -37,15 +53,41 @@ if (!parsed.success) {
     throw new Error('Invalid environment configuration');
 }
 const raw = parsed.data;
+const list = (value) => (value ?? '')
+    .split(',')
+    .map((v) => v.trim())
+    .filter(Boolean);
+const mailCc = list(raw.MAIL_CC).map((v) => v.toLowerCase());
+const badCc = mailCc.filter((v) => !zod_1.z.email().safeParse(v).success);
+if (badCc.length > 0) {
+    // eslint-disable-next-line no-console
+    console.error(`FATAL: MAIL_CC has an invalid address: ${badCc.join(', ')}`);
+    throw new Error('Invalid environment configuration');
+}
+if (raw.ZEPTOMAIL_TOKEN && !raw.MAIL_FROM) {
+    // eslint-disable-next-line no-console
+    console.error('FATAL: ZEPTOMAIL_TOKEN is set but MAIL_FROM (the sender address) is not.');
+    throw new Error('Invalid environment configuration');
+}
 exports.env = {
     ...raw,
     isProduction: raw.NODE_ENV === 'production',
     isTest: raw.NODE_ENV === 'test',
     allowedOrigins: raw.ALLOWED_ORIGINS
         ? raw.ALLOWED_ORIGINS.split(',').map((o) => o.trim()).filter(Boolean)
-        : ['http://localhost:3000'],
+        : ['http://localhost:3000', 'http://127.0.0.1:3000'], // local development: either address works
     cookieSecure: raw.COOKIE_SECURE ?? (raw.NODE_ENV === 'production' && raw.HTTPS === 'true'),
     trustProxy: parseTrustProxy(raw.TRUST_PROXY),
+    mail: {
+        token: raw.ZEPTOMAIL_TOKEN || undefined,
+        apiUrl: raw.ZEPTOMAIL_API_URL,
+        from: raw.MAIL_FROM,
+        fromName: raw.MAIL_FROM_NAME || undefined,
+        replyTo: raw.MAIL_REPLY_TO,
+        cc: mailCc,
+        orgIds: list(raw.MAIL_ORG_IDS),
+        worker: raw.MAIL_WORKER ?? raw.NODE_ENV !== 'test',
+    },
 };
 function parseTrustProxy(value) {
     if (!value)

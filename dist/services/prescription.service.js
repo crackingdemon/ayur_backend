@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.PRESCRIPTION_FIELDS = void 0;
 exports.savePrescription = savePrescription;
+exports.getPreviousPrescription = getPreviousPrescription;
 exports.getPrescriptionForVisit = getPrescriptionForVisit;
 exports.listPrescriptions = listPrescriptions;
 exports.dispensePrescription = dispensePrescription;
@@ -12,6 +13,9 @@ const http_1 = require("../lib/http");
 const money_1 = require("../lib/money");
 const visit_rules_1 = require("./visit.rules");
 const billing_service_1 = require("./billing.service");
+const panchakarma_service_1 = require("./panchakarma.service");
+const patient_service_1 = require("./patient.service");
+const patientCode_service_1 = require("./patientCode.service");
 exports.PRESCRIPTION_FIELDS = ['pathya', 'apathya', 'vihara', 'notes', 'followUpDate'];
 const fullInclude = {
     items: { include: { inventory: true } },
@@ -31,7 +35,17 @@ function assertInventoryUsable(ctx, branchId, inv) {
 function summarizeItems(items) {
     return items.map((i) => ({ inventoryId: i.inventoryId, name: i.customMedicineName, quantity: i.quantity, dosage: i.dosage }));
 }
+/**
+ * Saves the prescription of a visit — and, in the SAME transaction, the visit's
+ * diagnosis and a Panchakarma course if the doctor ordered one. Either all of
+ * it is saved or none of it, so a failure can never leave a prescription
+ * without its course (or a course without its prescription).
+ */
 async function savePrescription(ctx, visitId, input) {
+    if (input.diagnosis)
+        (0, context_1.assertPermission)(ctx, 'emr:write');
+    if (input.panchakarma)
+        (0, context_1.assertPermission)(ctx, 'panchakarma:write');
     return ctx.db.$transaction(async (tx) => {
         const visit = await (0, visit_rules_1.loadVisit)(ctx, tx, visitId);
         (0, visit_rules_1.assertClinicallyWritable)(visit);
@@ -109,8 +123,39 @@ async function savePrescription(ctx, visitId, input) {
             },
             metadata: { visitId },
         }, tx);
-        return tx.prescription.findUnique({ where: { id: prescription.id }, include: fullInclude });
+        if (input.diagnosis) {
+            const data = Object.fromEntries(Object.entries(input.diagnosis).filter(([, v]) => v !== undefined));
+            if (Object.keys(data).length) {
+                const before = await tx.diagnosis.findUnique({ where: { visitId } });
+                await tx.diagnosis.upsert({
+                    where: { visitId },
+                    create: { ...data, visitId, organizationId: ctx.organizationId },
+                    update: data,
+                });
+                const changes = (0, audit_1.diffFields)(before, data, patient_service_1.DIAGNOSIS_FIELDS);
+                if (changes) {
+                    await (0, audit_1.audit)(ctx, { action: `diagnosis.${before ? 'update' : 'create'}`, entityType: 'diagnosis', entityId: visitId, facilityId: visit.facilityId, changes }, tx);
+                }
+            }
+        }
+        const createdTreatment = input.panchakarma
+            ? await (0, panchakarma_service_1.createTreatmentInTx)(ctx, tx, { ...input.panchakarma, patientId: visit.patientId, visitId })
+            : null;
+        const saved = await tx.prescription.findUnique({ where: { id: prescription.id }, include: fullInclude });
+        return { ...saved, createdTreatment };
     });
+}
+/** The patient's most recent prescription from an EARLIER visit (to copy into this one), or null. */
+async function getPreviousPrescription(ctx, visitId) {
+    const visit = await (0, visit_rules_1.loadVisit)(ctx, ctx.db, visitId);
+    const previous = await ctx.db.prescription.findFirst({
+        where: { AND: [(0, context_1.facilityScope)(ctx), { patientId: visit.patientId, visitId: { not: visitId }, visit: { date: { lt: visit.date } } }] },
+        orderBy: { visit: { date: 'desc' } },
+        include: { ...fullInclude, visit: { select: { id: true, date: true, doctor: true } } },
+    });
+    if (previous)
+        await (0, audit_1.audit)(ctx, { action: 'prescription.view', entityType: 'Prescription', entityId: previous.id, facilityId: previous.facilityId, metadata: { copyInto: visitId } });
+    return { prescription: previous };
 }
 async function getPrescriptionForVisit(ctx, visitId) {
     const visit = await (0, visit_rules_1.loadVisit)(ctx, ctx.db, visitId);
@@ -120,10 +165,25 @@ async function getPrescriptionForVisit(ctx, visitId) {
     await (0, audit_1.audit)(ctx, { action: 'prescription.view', entityType: 'Prescription', entityId: prescription.id, facilityId: visit.facilityId });
     return prescription;
 }
+/** "mai20260012" → "MAI-2026-0012"; null when the text is not a patient ID without dashes. */
+function dashedCode(search) {
+    const m = (0, patientCode_service_1.normalizeCode)(search).match(/^([A-Z][A-Z0-9]{1,4}?)(\d{4})(\d{4,})$/);
+    return m && /^[A-Za-z0-9]+$/.test(search.trim()) ? `${m[1]}-${m[2]}-${m[3]}` : null;
+}
 async function listPrescriptions(ctx, p, search, status) {
     const and = [(0, context_1.facilityScope)(ctx)];
-    if (search)
-        and.push({ patient: { name: { contains: search, mode: 'insensitive' } } });
+    if (search) {
+        and.push({
+            patient: {
+                OR: [
+                    { name: { contains: search, mode: 'insensitive' } },
+                    // Patient IDs ("MAI-2026-0012", "mai20260012"); a digit is required so "Mai" is only a name search.
+                    ...(/\d/.test(search) ? [{ patientCode: { contains: search.trim(), mode: 'insensitive' } }] : []),
+                    ...(dashedCode(search) ? [{ patientCode: { contains: dashedCode(search), mode: 'insensitive' } }] : []),
+                ],
+            },
+        });
+    }
     if (status)
         and.push({ status });
     const where = { AND: and };
@@ -134,7 +194,7 @@ async function listPrescriptions(ctx, p, search, status) {
             orderBy: { createdAt: 'desc' },
             include: {
                 // Only what the pharmacy list needs — not the patient's medical history.
-                visit: { select: { id: true, date: true, doctor: true, doctorId: true, status: true, patient: { select: { id: true, name: true, phone: true, age: true, gender: true } } } },
+                visit: { select: { id: true, date: true, doctor: true, doctorId: true, status: true, patient: { select: { id: true, patientCode: true, name: true, phone: true, age: true, gender: true } } } },
                 ...fullInclude,
             },
         }),

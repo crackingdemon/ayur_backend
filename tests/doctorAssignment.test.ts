@@ -158,7 +158,7 @@ describe('doctor assignment', () => {
       r2 = await addStaff(C, 'DOCTOR', { name: 'Dr R2' });
     });
 
-    it('admin/reception reassign with a reason (audited); doctors can only take a visit over', async () => {
+    it('admin/reception reassign with a reason (audited); doctors take over or hand over their own visits', async () => {
       const v = await book(C.admin, { doctorId: r1.id, date: day(7), time: '10:00', facilityId: C.mainFacilityId });
       expect(v.status).toBe(201);
       const noReason = await rec.agent.put(`/api/appointments/${v.body.id}/doctor`).send({ doctorId: r2.id });
@@ -167,14 +167,19 @@ describe('doctor assignment', () => {
       expect(byRec.status).toBe(200);
       expect(byRec.body.doctorId).toBe(r2.id);
 
-      const pushToOther = await r2.agent.put(`/api/appointments/${v.body.id}/doctor`).send({ doctorId: r1.id, reason: 'not mine' });
+      // r1 is not on this visit: may take it, may not push it to a third doctor.
+      const pushToOther = await r1.agent.put(`/api/appointments/${v.body.id}/doctor`).send({ doctorId: C.adminId, reason: 'not mine' });
       expect(pushToOther.status).toBe(403);
       expect(pushToOther.body.code).toBe('DOCTOR_SELF_ONLY');
-      const takeOver = await r1.agent.put(`/api/appointments/${v.body.id}/doctor`).send({ doctorId: r1.id, reason: 'taking it back' });
+      // r2 (assigned) hands the visit to a colleague.
+      const handOver = await r2.agent.put(`/api/appointments/${v.body.id}/doctor`).send({ doctorId: r1.id, reason: 'R1 knows this patient' });
+      expect(handOver.status).toBe(200);
+      expect(handOver.body.doctorId).toBe(r1.id);
+      const takeOver = await r2.agent.put(`/api/appointments/${v.body.id}/doctor`).send({ doctorId: r2.id, reason: 'taking it back' });
       expect(takeOver.status).toBe(200);
 
       const log = await prisma.auditLog.findMany({ where: { entityId: v.body.id, action: 'visit.reassign' } });
-      expect(log).toHaveLength(2);
+      expect(log).toHaveLength(3);
       expect((log[0].metadata as { reason: string }).reason).toBeTruthy();
     });
 
@@ -201,7 +206,7 @@ describe('doctor assignment', () => {
     beforeAll(async () => {
       const p = await createPatient(C.admin);
       patientId = p.id;
-      const v = await book(C.admin, { doctorId: doc.id, patientId, date: day(0), time: '23:00', facilityId: C.mainFacilityId, force: true });
+      const v = await book(C.admin, { doctorId: doc.id, patientId, date: day(0), time: '23:00', facilityId: C.mainFacilityId, force: true, allowPast: true });
       expect(v.status).toBe(201);
       visitId = v.body.id;
     });
@@ -262,6 +267,67 @@ describe('doctor assignment', () => {
       const rows = Array.isArray(res.body) ? res.body : res.body.data;
       expect(rows.length).toBeGreaterThan(0);
       for (const v of rows) expect(v.doctorId).toBe(doc.id);
+    });
+  });
+
+  describe('rescheduling', () => {
+    let mover: Staff; // no working hours set: any time is inside their schedule
+    beforeAll(async () => {
+      mover = await addStaff(C, 'DOCTOR', { name: 'Dr Mover' });
+    });
+    const move = (agent: Staff['agent'], id: string, body: Record<string, unknown>) => agent.put(`/api/appointments/${id}/schedule`).send(body);
+
+    it('front desk moves time and length with a reason; doctor hours and clashes are checked; audited', async () => {
+      const v = await book(C.admin, { doctorId: mover.id, date: day(20), time: '10:00', duration: 15, facilityId: C.mainFacilityId });
+      expect(v.status).toBe(201);
+      expect((await move(rec.agent, v.body.id, { date: day(20), time: '11:00', duration: 30 })).status).toBe(400); // no reason
+      expect((await move(rec.agent, v.body.id, { date: day(20), time: '10:00', duration: 15, reason: 'same' })).body.code).toBe('NO_CHANGE');
+
+      const other = await book(C.admin, { doctorId: mover.id, date: day(21), time: '09:00', duration: 30, facilityId: C.mainFacilityId });
+      expect(other.status).toBe(201);
+      const clash = await move(rec.agent, v.body.id, { date: day(21), time: '09:15', duration: 15, reason: 'patient asked' });
+      expect(clash.status).toBe(409);
+      expect(clash.body.code).toBe('DOCTOR_SLOT_CONFLICT');
+      const forced = await move(rec.agent, v.body.id, { date: day(21), time: '09:15', duration: 15, reason: 'patient asked', force: true });
+      expect(forced.status).toBe(200);
+
+      const moved = await move(rec.agent, v.body.id, { date: day(22), time: '16:30', duration: 45, reason: 'patient asked' });
+      expect(moved.status).toBe(200);
+      expect(moved.body).toMatchObject({ duration: 45, doctorId: mover.id, status: 'Scheduled' });
+      const onDay = await rec.agent.get(`/api/appointments/today?date=${day(22)}`);
+      expect(onDay.body.some((x: { id: string }) => x.id === v.body.id)).toBe(true);
+      const log = await prisma.auditLog.findMany({ where: { entityId: v.body.id, action: 'appointment.reschedule' }, orderBy: { createdAt: 'asc' } });
+      expect(log).toHaveLength(2);
+      expect((log[1].changes as { after: { local: string } }).after.local).toBe(`${day(22)} 16:30`);
+      expect((log[1].metadata as { reason: string }).reason).toBe('patient asked');
+    });
+
+    it('moving to another branch needs the doctor to work there', async () => {
+      const v = await book(C.admin, { doctorId: mover.id, date: day(23), time: '10:00', facilityId: C.mainFacilityId });
+      const refused = await move(C.admin, v.body.id, { date: day(23), time: '10:00', duration: 15, facilityId: branch2, reason: 'branch change' });
+      expect(refused.body.code).toBe('DOCTOR_NOT_AT_BRANCH');
+      const v2 = await book(C.admin, { doctorId: C.adminId, date: day(23), time: '12:00', facilityId: C.mainFacilityId });
+      const ok = await move(C.admin, v2.body.id, { date: day(23), time: '12:00', duration: 15, facilityId: branch2, reason: 'branch change' });
+      expect(ok.status).toBe(200);
+      expect(ok.body.facilityId).toBe(branch2);
+    });
+
+    it('only scheduled visits move; a doctor can move only their own', async () => {
+      const v = await book(C.admin, { doctorId: mover.id, date: day(24), time: '10:00', facilityId: C.mainFacilityId });
+      expect((await move(doc2.agent, v.body.id, { date: day(24), time: '11:00', duration: 15, reason: 'not mine' })).body.code).toBe('NOT_ASSIGNED_DOCTOR');
+      expect((await move(mover.agent, v.body.id, { date: day(24), time: '11:00', duration: 15, reason: 'running late' })).status).toBe(200);
+      await rec.agent.put(`/api/appointments/${v.body.id}/status`).send({ status: 'Waiting' });
+      expect((await move(rec.agent, v.body.id, { date: day(24), time: '12:00', duration: 15, reason: 'later' })).body.code).toBe('NOT_RESCHEDULABLE');
+      await rec.agent.put(`/api/appointments/${v.body.id}/status`).send({ status: 'Cancelled' });
+      expect((await move(rec.agent, v.body.id, { date: day(24), time: '12:00', duration: 15, reason: 'later' })).body.code).toBe('NOT_RESCHEDULABLE');
+      const pharm = await addStaff(C, 'PHARMACIST');
+      expect((await move(pharm.agent, v.body.id, { date: day(24), time: '12:00', duration: 15, reason: 'later' })).status).toBe(403);
+    });
+
+    it('another clinic cannot move it', async () => {
+      const v = await book(C.admin, { doctorId: mover.id, date: day(25), time: '10:00', facilityId: C.mainFacilityId });
+      const other = await signupClinic();
+      expect((await move(other.admin, v.body.id, { date: day(25), time: '11:00', duration: 15, reason: 'nope' })).status).toBe(404);
     });
   });
 });

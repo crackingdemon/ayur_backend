@@ -23,7 +23,7 @@ function assertAssignedOrAdmin(ctx, visit, action = 'do this') {
     if (ctx.role === 'ADMIN')
         return;
     if (!visit.doctorId || visit.doctorId !== ctx.userId) {
-        throw new errors_1.ForbiddenError(`This visit is assigned to ${visit.doctor || 'another doctor'}. Only the assigned doctor or an admin can ${action}. Take the visit over first.`, 'NOT_ASSIGNED_DOCTOR');
+        throw new errors_1.ForbiddenError(`This visit is assigned to ${visit.doctor || 'another Vaidya'}. Only the assigned Vaidya or an admin can ${action}. Take the visit over first.`, 'NOT_ASSIGNED_DOCTOR');
     }
 }
 /** Clinical records are frozen once a visit is completed or cancelled. */

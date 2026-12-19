@@ -39,12 +39,20 @@ const registry_1 = require("./registry");
 const context_1 = require("../auth/context");
 const http_1 = require("../lib/http");
 const facilityService = __importStar(require("../services/facility.service"));
+const patientEmail = __importStar(require("../services/patientEmail.service"));
 const facilitySchema = (0, http_1.strictObject)({
     name: (0, http_1.requiredText)(120),
     type: (0, http_1.optionalText)(40),
     address: (0, http_1.optionalText)(300),
     phone: (0, http_1.optionalText)(30),
     onlineBooking: zod_1.z.boolean().optional(),
+    /** Short code used in patient IDs (MAI → MAI-2026-0001). Made from the name when left out. */
+    code: zod_1.z
+        .string()
+        .trim()
+        .toUpperCase()
+        .regex(/^[A-Z][A-Z0-9]{1,4}$/, 'Use 2–5 letters or digits, starting with a letter (e.g. MAI)')
+        .optional(),
 });
 const routes = [
     {
@@ -114,6 +122,42 @@ const orgRoutes = [
                 timezone: zod_1.z.string().trim().min(1).max(64).optional(),
             }), req.body);
             res.json(await facilityService.updateOrganization((0, context_1.getCtx)(req), body));
+        },
+    },
+    {
+        // Patient emails: on/off, meeting link, and the sender the server uses (no secrets).
+        method: 'get',
+        path: '/patient-emails',
+        access: 'authenticated',
+        handler: async (req, res) => {
+            res.json(await patientEmail.getEmailSettings((0, context_1.getCtx)(req)));
+        },
+    },
+    {
+        method: 'patch',
+        path: '/patient-emails',
+        access: { permission: 'org:manage' },
+        handler: async (req, res) => {
+            const body = (0, http_1.parse)((0, http_1.strictObject)({ emailPatients: zod_1.z.boolean().optional(), meetingLink: (0, http_1.meetingLinkSchema)().optional() }), req.body);
+            res.json(await patientEmail.updateEmailSettings((0, context_1.getCtx)(req), body));
+        },
+    },
+    {
+        method: 'post',
+        path: '/patient-emails/test',
+        access: { permission: 'org:manage' },
+        handler: async (req, res) => {
+            const body = (0, http_1.parse)((0, http_1.strictObject)({ to: (0, http_1.optionalEmail)() }), req.body ?? {});
+            res.json(await patientEmail.sendTestEmail((0, context_1.getCtx)(req), body.to));
+        },
+    },
+    {
+        method: 'get',
+        path: '/patient-emails/log',
+        access: { permission: 'org:manage' },
+        handler: async (req, res) => {
+            const q = (0, http_1.parse)(zod_1.z.object({ limit: zod_1.z.coerce.number().int().min(1).max(100).default(30) }), req.query);
+            res.json(await patientEmail.listRecentEmails((0, context_1.getCtx)(req), q.limit));
         },
     },
 ];

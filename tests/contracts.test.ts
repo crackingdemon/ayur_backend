@@ -64,7 +64,7 @@ describe('web app request contracts', () => {
     expect(res.status).toBe(200);
     const row = res.body.data.find((p: { visit: { patient: { id: string } } }) => p.visit.patient.id === patientId);
     expect(row).toBeTruthy();
-    expect(Object.keys(row.visit.patient).sort()).toEqual(['age', 'gender', 'id', 'name', 'phone']);
+    expect(Object.keys(row.visit.patient).sort()).toEqual(['age', 'gender', 'id', 'name', 'patientCode', 'phone']);
     expect(JSON.stringify(res.body)).not.toContain('Sulfa drugs');
   });
 
@@ -114,17 +114,19 @@ describe('web app request contracts', () => {
     expect(byAdmin.body.facilityId).toBeNull();
   });
 
-  it('panchakarma from the builder: start date, day notes optional', async () => {
+  it('panchakarma from the builder: start date, day plans optional, one row per day', async () => {
     const res = await C.admin.post('/api/panchakarma').send({
       patientId,
       visitId,
       name: 'Basti',
       startDate: day(2),
       totalDays: 3,
-      days: [{ dayNumber: 1, notes: 'Anuvasana' }, { dayNumber: 2 }, { dayNumber: 3 }],
+      days: [{ dayNumber: 1, plan: 'Anuvasana' }, { dayNumber: 3 }],
     });
     expect(res.status).toBe(201);
     expect(res.body.days).toHaveLength(3);
+    expect(res.body.days.map((d: { plan: string | null }) => d.plan)).toEqual(['Anuvasana', null, null]);
+    expect(res.body.status).toBe('Planned');
   });
 
   it('clinic settings reject an unknown time zone', async () => {
